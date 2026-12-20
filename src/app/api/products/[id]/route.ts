@@ -7,6 +7,7 @@ import { toCents } from '@/lib/pricing';
 interface VariantInput {
   name: string;
   priceDelta?: number;
+  priceDeltaCents?: number;
   isSoldOut?: boolean;
   // Eigene Werte des Untereintrags. Bleibt ein Feld leer, gilt der Wert des
   // Hauptartikels (Vererbung, siehe src/lib/product-resolve.ts).
@@ -20,6 +21,7 @@ interface VariantInput {
 interface OptionInput {
   name: string;
   priceDelta?: number;
+  priceDeltaCents?: number;
   // Mehrfach waehlbare Optionen: Voreinstellung und Hoechstzahl.
   defaultQuantity?: number;
   maxQuantity?: number;
@@ -184,7 +186,10 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
             ? {
                 create: (body.variants as VariantInput[]).map((v, idx: number) => ({
                   name: v.name,
-                  priceDeltaCents: toCents(Number((v as any).priceDelta ?? (v as any).priceDeltaCents ?? 0)),
+                  priceDeltaCents:
+                    typeof v.priceDeltaCents === 'number'
+                      ? Math.round(v.priceDeltaCents)
+                      : toCents(Number(v.priceDelta ?? 0)),
                   isSoldOut: v.isSoldOut ?? false,
                   sortIndex: idx,
                   alternativeTicketName: v.alternativeTicketName?.trim() || null,
@@ -199,7 +204,10 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
             ? {
                 create: (body.options as OptionInput[]).map((o, idx: number) => ({
                   name: o.name,
-                  priceDeltaCents: toCents(Number((o as any).priceDelta ?? (o as any).priceDeltaCents ?? 0)),
+                  priceDeltaCents:
+                    typeof o.priceDeltaCents === 'number'
+                      ? Math.round(o.priceDeltaCents)
+                      : toCents(Number(o.priceDelta ?? 0)),
                   sortIndex: idx,
                   defaultQuantity: Math.max(0, Number(o.defaultQuantity ?? 0)),
                   maxQuantity: Math.max(1, Number(o.maxQuantity ?? 1)),

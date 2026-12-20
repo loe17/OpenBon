@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Printer,
   Plus,
@@ -21,11 +22,15 @@ import {
   Globe,
   ExternalLink,
   ListOrdered,
+  Sliders,
+  Save,
 } from 'lucide-react';
 
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { PrintQueueManager } from '@/components/admin/print-queue-manager';
+import { PrintersTab } from '@/app/admin/settings/tabs/PrintersTab';
+import type { EventConfigDTO } from '@/types/domain';
 
 interface PrinterRow {
   id: string;
@@ -67,7 +72,9 @@ export default function AdminPrintersPage() {
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [enableVirtual, setEnableVirtual] = useState(true);
   const [enablePaperNearEnd, setEnablePaperNearEnd] = useState(false);
-  const [mainTab, setMainTab] = useState<'CONFIG' | 'QUEUE'>('CONFIG');
+  const [eventConfig, setEventConfig] = useState<EventConfigDTO | null>(null);
+  const [savingOptions, setSavingOptions] = useState(false);
+  const [mainTab, setMainTab] = useState<'CONFIG' | 'QUEUE' | 'OPTIONS'>('CONFIG');
 
   // Network Scan State
   const [isScanning, setIsScanning] = useState(false);
@@ -144,6 +151,7 @@ export default function AdminPrintersPage() {
       if (Array.isArray(pData)) setPrinters(pData);
       if (Array.isArray(pgData)) setPrintGroups(pgData);
       if (cfgData) {
+        setEventConfig(cfgData);
         if (cfgData.enableVirtualPrinters !== undefined) {
           setEnableVirtual(cfgData.enableVirtualPrinters);
         }
@@ -160,6 +168,11 @@ export default function AdminPrintersPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+      if (tab === 'queue') setMainTab('QUEUE');
+      else if (tab === 'options') setMainTab('OPTIONS');
+    }
     fetchPrintersAndGroups();
 
     let socketObj: any = null;
@@ -255,6 +268,14 @@ export default function AdminPrintersPage() {
   };
 
   const handleDeletePrinter = async (id: string, name: string) => {
+    const ok = await confirm({
+      title: `Drucker „${name}“ entfernen?`,
+      message: 'Druckgruppen, die auf diesen Drucker verweisen, müssen danach ggf. neu zugeordnet werden.',
+      confirmText: 'Löschen',
+      cancelText: 'Abbrechen',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       const res = await fetch(`/api/printers?id=${id}`, { method: 'DELETE' });
       if (res.ok) {
@@ -266,6 +287,34 @@ export default function AdminPrintersPage() {
       }
     } catch {
       error('Netzwerkfehler beim Löschen des Druckers');
+    }
+  };
+
+  const handleSavePrinterOptions = async () => {
+    if (!eventConfig) return;
+    setSavingOptions(true);
+    try {
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enablePaperNearEndWarning: eventConfig.enablePaperNearEndWarning,
+          lowStockAlertPrinterId: eventConfig.lowStockAlertPrinterId,
+          kdsControlsPrinting: eventConfig.kdsControlsPrinting,
+          kdsPrintDelayTicket: eventConfig.kdsPrintDelayTicket,
+          kdsNotifyWaitersOnReady: eventConfig.kdsNotifyWaitersOnReady,
+        }),
+      });
+      if (res.ok) {
+        setEnablePaperNearEnd(Boolean(eventConfig.enablePaperNearEndWarning));
+        success('Druck- & KDS-Optionen gespeichert!');
+      } else {
+        error('Optionen konnten nicht gespeichert werden.');
+      }
+    } catch {
+      error('Netzwerkfehler beim Speichern.');
+    } finally {
+      setSavingOptions(false);
     }
   };
 
@@ -597,9 +646,17 @@ export default function AdminPrintersPage() {
             <span>Druckgruppe</span>
           </button>
 
+          <Link
+            href="/admin/virtual-printer"
+            className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 rounded-xl text-xs font-bold transition shadow"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Virt. Monitor</span>
+          </Link>
+
           <button
             onClick={() => openPrinterEditor()}
-            className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition shadow"
+            className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition shadow"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Drucker manuell</span>
@@ -608,36 +665,68 @@ export default function AdminPrintersPage() {
       </div>
 
       {/* Tab Switcher */}
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex items-center gap-2 mb-6 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setMainTab('CONFIG')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition ${
+          className={`min-h-[44px] flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition shrink-0 ${
             mainTab === 'CONFIG'
               ? 'bg-blue-600 text-white shadow-lg'
               : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
           }`}
         >
           <Printer className="w-4 h-4" />
-          <span>Drucker & Druckgruppen</span>
+          <span>Drucker &amp; Gruppen</span>
         </button>
 
         <button
           type="button"
           onClick={() => setMainTab('QUEUE')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition ${
+          className={`min-h-[44px] flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition shrink-0 ${
             mainTab === 'QUEUE'
               ? 'bg-blue-600 text-white shadow-lg'
               : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
           }`}
         >
           <ListOrdered className="w-4 h-4" />
-          <span>Live-Druckerwarteschlange</span>
+          <span>Warteschlange</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMainTab('OPTIONS')}
+          className={`min-h-[44px] flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition shrink-0 ${
+            mainTab === 'OPTIONS'
+              ? 'bg-blue-600 text-white shadow-lg'
+              : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+          }`}
+        >
+          <Sliders className="w-4 h-4" />
+          <span>Druckoptionen &amp; KDS</span>
         </button>
       </div>
 
       {mainTab === 'QUEUE' ? (
         <PrintQueueManager printers={printers} />
+      ) : mainTab === 'OPTIONS' && eventConfig ? (
+        <div className="space-y-4">
+          <PrintersTab
+            config={eventConfig}
+            onChange={(updates) => setEventConfig((prev) => (prev ? { ...prev, ...updates } : prev))}
+            printers={printers}
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={savingOptions}
+              onClick={handleSavePrinterOptions}
+              className="min-h-[48px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center gap-2 shadow-lg disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingOptions ? 'Speichere...' : 'Druckoptionen speichern'}</span>
+            </button>
+          </div>
+        </div>
       ) : (
         <>
           {/* Step-by-Step Info Box: Drucker & Druckgruppen Routing */}

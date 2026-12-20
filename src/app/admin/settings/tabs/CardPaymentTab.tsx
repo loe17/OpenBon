@@ -1,18 +1,20 @@
 'use client';
 
-import React from 'react';
-import { CreditCard, Smartphone, Server, CheckCircle2, AlertTriangle, Link2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  CreditCard,
+  Smartphone,
+  Server,
+  CheckCircle2,
+  AlertTriangle,
+  Link2,
+  Wifi,
+  Receipt,
+  RefreshCw,
+} from 'lucide-react';
 import type { EventConfigDTO } from '@/types/domain';
-
-/**
- * Kartenzahlung einrichten.
- *
- * WICHTIG für das Verständnis: Eine Kartenzahlart erscheint an der Kasse nur,
- * wenn hier das zugehörige Feld ausgefüllt ist (siehe `src/lib/payment/methods.ts`).
- * Da diese Felder bei der Modularisierung der Einstellungen aus der Oberfläche
- * verschwunden sind, war Kartenzahlung faktisch nicht mehr aktivierbar – die
- * Knöpfe tauchten an der Kasse schlicht nie auf.
- */
+import { useToast } from '@/components/ui/toast';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 
 interface CardPaymentTabProps {
   config: EventConfigDTO;
@@ -48,289 +50,111 @@ function StatusBadge({ enabled, configured }: { enabled: boolean; configured: bo
 }
 
 export function CardPaymentTab({ config, onChange }: CardPaymentTabProps) {
+  const { success, error, warning } = useToast();
+  const { confirm } = useConfirm();
+  const [probingZvt, setProbingZvt] = useState(false);
+  const [runningEod, setRunningEod] = useState(false);
+
   const sumupConfigured = filled(config.sumupMerchantCode) || filled(config.sumupAppId);
   const vrPayConfigured = filled(config.vrPayTerminalId);
   const sparkasseConfigured = filled(config.sparkasseMerchantId);
-  const zettleConfigured = true; // App-to-App
-  const stripeConfigured = Boolean(config.stripeSecretKey);
   const zvtConfigured = filled(config.zvtHost);
 
   const sumupActive = Boolean(config.cardSumupEnabled && sumupConfigured);
   const vrPayActive = Boolean(config.cardVrPayEnabled && vrPayConfigured);
   const sparkasseActive = Boolean(config.cardSparkasseEnabled && sparkasseConfigured);
-  const zettleActive = Boolean(config.cardZettleEnabled);
-  const stripeActive = Boolean(config.cardStripeEnabled && stripeConfigured);
   const zvtActive = Boolean(config.cardZvtEnabled && zvtConfigured);
 
-  const anyActive =
-    sumupActive || vrPayActive || sparkasseActive || zettleActive || stripeActive || zvtActive;
+  const anyActive = sumupActive || vrPayActive || sparkasseActive || zvtActive;
 
   const inputClass =
     'w-full min-h-[48px] px-3.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white font-mono focus:border-blue-500';
 
+  const handleProbeZvt = async () => {
+    setProbingZvt(true);
+    try {
+      const res = await fetch('/api/payments/card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ probeOnly: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.reachable) {
+        success(`ZVT-Terminal (${data.host}:${data.port}) ist im Netzwerk erreichbar!`);
+      } else {
+        warning(data.error || `Terminal unter ${data.host || config.zvtHost}:${data.port || config.zvtPort || 20007} antwortet nicht.`);
+      }
+    } catch {
+      error('Netzwerkfehler beim ZVT-Verbindungstest.');
+    } finally {
+      setProbingZvt(false);
+    }
+  };
+
+  const handleZvtEndOfDay = async () => {
+    const ok = await confirm({
+      title: 'ZVT-Kassenschnitt (06 50) auslösen?',
+      message:
+        'Löst am konfigurierten EC-Terminal den offiziellen Tagesabschluss (Kassenschnitt) aus und übermittelt alle offenen Kartentransaktionen an die Bank. Erst am Veranstaltungsende ausführen!',
+      confirmText: 'Kassenschnitt jetzt senden',
+      cancelText: 'Abbrechen',
+      variant: 'warning',
+    });
+    if (!ok) return;
+
+    setRunningEod(true);
+    try {
+      const res = await fetch('/api/payments/zvt/end-of-day', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        success(`Kassenschnitt am Terminal (${data.terminalId}) erfolgreich abgeschlossen!`);
+      } else {
+        error(data.error || 'ZVT-Kassenschnitt fehlgeschlagen.');
+      }
+    } catch {
+      error('Netzwerkfehler beim Auslösen des Kassenschnitts.');
+    } finally {
+      setRunningEod(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Beta Notice Banner */}
-      <div className="flex items-start gap-3 bg-amber-950/40 border border-amber-800/80 text-amber-200 rounded-2xl p-4 shadow-md">
-        <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-        <div className="text-xs sm:text-sm">
-          <div className="font-black text-amber-300 flex items-center gap-2">
-            <span>Hinweis: Kartenzahlung befindet sich im Beta-Status</span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
-              Beta
-            </span>
-          </div>
-          <p className="text-amber-200/90 mt-1 leading-relaxed">
-            Die Schnittstellen für Kartenzahlungen (SumUp, VR-Pay, Sparkasse S-POS, Zettle, Stripe, ZVT-Terminal) wurden technisch integriert, jedoch noch nicht im realen Festbetrieb in der Praxis erprobt. Bitte testen Sie den Bezahlvorgang vorab gründlich mit Ihrem Terminal.
-          </p>
-        </div>
-      </div>
-
-      {!anyActive ? (
+      {!anyActive && (
         <div className="flex items-start gap-3 bg-slate-900 border border-slate-800 text-slate-300 rounded-2xl p-4">
           <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-slate-400" />
           <div className="text-sm">
             <div className="font-bold text-white">Zurzeit ist an der Kasse nur Barzahlung möglich.</div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Kartenzahlung wird an Bonkasse und Bedienung erst angeboten, sobald mindestens ein
-              Anbieter per Checkbox aktiviert und mit den nötigen Zugangsdaten eingerichtet ist.
+              Kartenzahlung wird an Bonkasse, Bedienung und SB-Kiosk erst angeboten, sobald mindestens einer
+              der 4 unterstützten Anbieter aktiviert und konfiguriert ist.
             </p>
           </div>
         </div>
-      ) : null}
+      )}
 
-      {/* --------------------------------------------------- App-to-App */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-5">
-        <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
-          <Smartphone className="w-5 h-5 text-blue-400" />
-          <h3 className="font-bold text-base text-white">Kartenzahlung per Händler-App</h3>
-        </div>
-        <p className="text-xs text-slate-400 -mt-2">
-          Die Kasse öffnet die App des Anbieters, der Betrag wird übergeben und das Ergebnis kommt
-          automatisch zurück. Voraussetzung: Die App ist auf demselben Gerät installiert.
-        </p>
-
-        {/* SumUp */}
-        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(config.cardSumupEnabled)}
-                onChange={(e) => onChange({ cardSumupEnabled: e.target.checked })}
-                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
-              />
-              <span className="font-bold text-sm text-white">SumUp</span>
-            </label>
-            <StatusBadge
-              enabled={Boolean(config.cardSumupEnabled)}
-              configured={sumupConfigured}
-            />
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Händlercode</label>
-              <input
-                type="text"
-                value={config.sumupMerchantCode || ''}
-                onChange={(e) => onChange({ sumupMerchantCode: e.target.value })}
-                className={inputClass}
-                placeholder="z. B. MXXXXXXX"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Affiliate-Key</label>
-              <input
-                type="text"
-                value={config.sumupAppId || ''}
-                onChange={(e) => onChange({ sumupAppId: e.target.value })}
-                className={inputClass}
-                placeholder="aus dem SumUp-Entwicklerbereich"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* VR-Pay */}
-        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(config.cardVrPayEnabled)}
-                  onChange={(e) => onChange({ cardVrPayEnabled: e.target.checked })}
-                  className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
-                />
-                <span className="font-bold text-sm text-white">VR-Pay Me (SoftPOS / Smartphone-Terminal)</span>
-              </label>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                Beta
-              </span>
-            </div>
-            <StatusBadge
-              enabled={Boolean(config.cardVrPayEnabled)}
-              configured={vrPayConfigured}
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1">Terminal-ID</label>
-            <input
-              type="text"
-              value={config.vrPayTerminalId || ''}
-              onChange={(e) => onChange({ vrPayTerminalId: e.target.value })}
-              className={inputClass}
-              placeholder="aus der VR-Pay-Me-App (z. B. 12345678)"
-            />
-          </div>
-
-          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-300 space-y-2 mt-2">
-            <div className="font-bold text-white flex items-center gap-2">
-              <Smartphone className="w-4 h-4 text-blue-400" />
-              <span>Smartphone als separates Bezahlterminal nutzen:</span>
-            </div>
-            <p className="text-slate-400 leading-relaxed">
-              Sie können ein separates Android-Smartphone (mit NFC) neben dem SB-Bestellkiosk aufstellen.
-              Das Kiosk-Terminal sendet den Zahlungsbetrag automatisch an das Handy. Der Gast hält seine
-              Karte an die Rückseite des Handys (PIN-Eingabe bei über 50 € erfolgt direkt auf dem Handy-Display).
-              Nach erfolgreicher Zahlung wird der Bon vollautomatisch gedruckt.
-            </p>
-            <div className="pt-1 flex items-center justify-between flex-wrap gap-2">
-              <a
-                href="/pos/card-terminal"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition text-xs shadow"
-              >
-                <span>Bezahl-Terminal-Ansicht öffnen</span>
-                <span className="text-[10px] opacity-70">↗</span>
-              </a>
-              <span className="text-[11px] text-slate-400">
-                Tipp: Auch als QR-Code unter „QR-Codes & Barcodes“ für das Smartphone abrufbar.
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Sparkasse */}
-        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(config.cardSparkasseEnabled)}
-                onChange={(e) => onChange({ cardSparkasseEnabled: e.target.checked })}
-                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
-              />
-              <span className="font-bold text-sm text-white">Sparkasse / S-POS</span>
-            </label>
-            <StatusBadge
-              enabled={Boolean(config.cardSparkasseEnabled)}
-              configured={sparkasseConfigured}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1">
-              Händler- bzw. Filial-ID
-            </label>
-            <input
-              type="text"
-              value={config.sparkasseMerchantId || ''}
-              onChange={(e) => onChange({ sparkasseMerchantId: e.target.value })}
-              className={inputClass}
-              placeholder="aus dem S-POS-Vertrag"
-            />
-          </div>
-        </div>
-
-        {/* Zettle by PayPal */}
-        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(config.cardZettleEnabled)}
-                onChange={(e) => onChange({ cardZettleEnabled: e.target.checked })}
-                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
-              />
-              <span className="font-bold text-sm text-white">Zettle by PayPal</span>
-            </label>
-            <StatusBadge
-              enabled={Boolean(config.cardZettleEnabled)}
-              configured={zettleConfigured}
-            />
-          </div>
-          <p className="text-xs text-slate-400">
-            Zettle App-to-App benötigt keine statischen API-Keys. Die Zettle-App muss auf dem Gerät installiert sein.
-          </p>
-        </div>
-
-        {/* Stripe Terminal / QR */}
-        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(config.cardStripeEnabled)}
-                onChange={(e) => onChange({ cardStripeEnabled: e.target.checked })}
-                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
-              />
-              <span className="font-bold text-sm text-white">Stripe Terminal / Hosted QR</span>
-            </label>
-            <StatusBadge
-              enabled={Boolean(config.cardStripeEnabled)}
-              configured={stripeConfigured}
-            />
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Secret Key (Server)</label>
-              <input
-                type="password"
-                value={config.stripeSecretKey || ''}
-                onChange={(e) => onChange({ stripeSecretKey: e.target.value })}
-                className={inputClass}
-                placeholder="sk_live_... oder sk_test_..."
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Location / Reader ID</label>
-              <input
-                type="text"
-                value={config.stripeLocationId || ''}
-                onChange={(e) => onChange({ stripeLocationId: e.target.value })}
-                className={inputClass}
-                placeholder="tml_... (optional)"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ------------------------------------------------------- ZVT */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
+      {/* 1. ZVT-over-IP (EC-Terminal im LAN/WLAN) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-3">
           <div className="flex items-center gap-3">
-            <Server className="w-5 h-5 text-rose-400" />
+            <Server className="w-5 h-5 text-rose-400 shrink-0" />
             <label className="flex items-center gap-2.5 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={Boolean(config.cardZvtEnabled)}
                 onChange={(e) => onChange({ cardZvtEnabled: e.target.checked })}
-                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
+                className="w-5 h-5 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
               />
-              <span className="font-bold text-base text-white">EC-Terminal im Netzwerk (ZVT)</span>
+              <span className="font-bold text-base text-white">EC-Terminal im Netzwerk (ZVT-over-IP)</span>
             </label>
           </div>
-          <StatusBadge
-            enabled={Boolean(config.cardZvtEnabled)}
-            configured={zvtConfigured}
-          />
+          <StatusBadge enabled={Boolean(config.cardZvtEnabled)} configured={zvtConfigured} />
         </div>
         <p className="text-xs text-slate-400 -mt-1">
-          Für fest verbaute Terminals, die per Netzwerkkabel oder WLAN erreichbar sind. Die Kasse
-          spricht direkt mit dem Gerät – ohne Umweg über eine App.
+          Direkte TCP-Anbindung an stationäre oder mobile LAN/WLAN-Terminals (z. B. Ingenico, Verifone, CCV) über das ZVT-Protokoll.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -347,7 +171,7 @@ export function CardPaymentTab({ config, onChange }: CardPaymentTabProps) {
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1">Port</label>
+            <label className="block text-xs font-bold text-slate-300 mb-1">TCP-Port</label>
             <input
               type="number"
               value={config.zvtPort ?? 20007}
@@ -357,29 +181,203 @@ export function CardPaymentTab({ config, onChange }: CardPaymentTabProps) {
           </div>
           <div className="md:col-span-3">
             <label className="block text-xs font-bold text-slate-300 mb-1">
-              Terminal-Passwort (6 Stellen)
+              Terminal-Passwort (6 Ziffern)
+              {config.hasZvtPassword && !config.zvtPassword && (
+                <span className="ml-2 text-emerald-400 font-normal">(gespeichert – leer lassen zum Beibehalten)</span>
+              )}
             </label>
             <input
-              type="text"
+              type="password"
               inputMode="numeric"
               maxLength={6}
               value={config.zvtPassword || ''}
               onChange={(e) => onChange({ zvtPassword: e.target.value.replace(/\D/g, '') })}
               className={inputClass}
-              placeholder="000000"
+              placeholder={config.hasZvtPassword ? '•••••• (gespeichert)' : '000000 (Werkseinstellung)'}
             />
-            <p className="text-xs text-slate-500 mt-1">
-              Werkseinstellung ist meist 000000. Steht im Handbuch des Terminals.
+          </div>
+        </div>
+
+        {/* ZVT Actions: Verbindungstest & Kassenschnitt */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+          <button
+            type="button"
+            disabled={!zvtConfigured || probingZvt}
+            onClick={handleProbeZvt}
+            className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 disabled:opacity-40 transition active:scale-95"
+          >
+            {probingZvt ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4 text-emerald-400" />}
+            <span>Terminal-Verbindung prüfen</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!zvtConfigured || runningEod}
+            onClick={handleZvtEndOfDay}
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-700/80 text-amber-200 text-xs font-bold flex items-center gap-2 disabled:opacity-40 transition active:scale-95"
+          >
+            {runningEod ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4 text-amber-400" />}
+            <span>Kassenschnitt auslösen (06 50)</span>
+          </button>
+          <span className="text-[11px] text-slate-500">
+            Hinweis: Bitte erst Änderungen speichern, bevor du Verbindung oder Kassenschnitt testest.
+          </span>
+        </div>
+      </div>
+
+      {/* 2. App-to-App Anbieter (SumUp, Volksbank VR Pay:Me, Sparkasse S-POS) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl space-y-5">
+        <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
+          <Smartphone className="w-5 h-5 text-blue-400" />
+          <div>
+            <h3 className="font-bold text-base text-white">App-to-App &amp; Smartphone-Terminals</h3>
+            <p className="text-xs text-slate-400">
+              Öffnet die Händler-App auf dem Gerät oder sendet Beträge an ein separates NFC-Terminal-Smartphone.
             </p>
+          </div>
+        </div>
+
+        {/* SumUp */}
+        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(config.cardSumupEnabled)}
+                onChange={(e) => onChange({ cardSumupEnabled: e.target.checked })}
+                className="w-5 h-5 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
+              />
+              <span className="font-bold text-sm text-white">SumUp</span>
+            </label>
+            <StatusBadge enabled={Boolean(config.cardSumupEnabled)} configured={sumupConfigured} />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">Händlercode</label>
+              <input
+                type="text"
+                value={config.sumupMerchantCode || ''}
+                onChange={(e) => onChange({ sumupMerchantCode: e.target.value })}
+                className={inputClass}
+                placeholder="z. B. MXXXXXXX"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">Affiliate-Key (App-ID)</label>
+              <input
+                type="text"
+                value={config.sumupAppId || ''}
+                onChange={(e) => onChange({ sumupAppId: e.target.value })}
+                className={inputClass}
+                placeholder="aus dem SumUp-Entwicklerbereich"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Volksbank VR Pay:Me */}
+        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(config.cardVrPayEnabled)}
+                onChange={(e) => onChange({ cardVrPayEnabled: e.target.checked })}
+                className="w-5 h-5 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
+              />
+              <span className="font-bold text-sm text-white">Volksbank / VR Pay:Me (SoftPOS)</span>
+            </label>
+            <StatusBadge enabled={Boolean(config.cardVrPayEnabled)} configured={vrPayConfigured} />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">Terminal-ID</label>
+              <input
+                type="text"
+                value={config.vrPayTerminalId || ''}
+                onChange={(e) => onChange({ vrPayTerminalId: e.target.value })}
+                className={inputClass}
+                placeholder="aus der VR-Pay:Me-App (z. B. 12345678)"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                API-Key (optional, serverseitig)
+                {config.hasVrPayApiKey && !config.vrPayApiKey && (
+                  <span className="ml-1.5 text-emerald-400 font-normal">(gespeichert)</span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={config.vrPayApiKey || ''}
+                onChange={(e) => onChange({ vrPayApiKey: e.target.value })}
+                className={inputClass}
+                placeholder={config.hasVrPayApiKey ? '•••••••• (gespeichert)' : 'optional'}
+              />
+            </div>
+          </div>
+
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-300 space-y-2 mt-1">
+            <div className="font-bold text-white flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-blue-400" />
+              <span>NFC-Smartphone als separates Kiosk-Bezahlterminal:</span>
+            </div>
+            <p className="text-slate-400 leading-relaxed">
+              Ein separates Android-Smartphone (mit NFC &amp; VR Pay:Me) kann neben der Theke oder dem SB-Kiosk
+              aufgestellt werden und empfängt Zahlungsbeträge automatisch über die Terminal-Ansicht.
+            </p>
+            <div className="pt-1 flex items-center justify-between flex-wrap gap-2">
+              <a
+                href="/pos/card-terminal"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition text-xs shadow"
+              >
+                <span>Bezahl-Terminal-Ansicht öffnen</span>
+                <span className="text-[10px] opacity-70">↗</span>
+              </a>
+              <span className="text-[11px] text-slate-400">
+                Auch per QR-Code unter „Geräte &amp; QR-Beitritt“ erreichbar.
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Sparkasse S-POS */}
+        <div className="rounded-2xl bg-slate-950 border border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(config.cardSparkasseEnabled)}
+                onChange={(e) => onChange({ cardSparkasseEnabled: e.target.checked })}
+                className="w-5 h-5 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
+              />
+              <span className="font-bold text-sm text-white">Sparkasse POS (S-POS)</span>
+            </label>
+            <StatusBadge enabled={Boolean(config.cardSparkasseEnabled)} configured={sparkasseConfigured} />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-300 mb-1">
+              Händler- bzw. Filial-ID (S-POS)
+            </label>
+            <input
+              type="text"
+              value={config.sparkasseMerchantId || ''}
+              onChange={(e) => onChange({ sparkasseMerchantId: e.target.value })}
+              className={inputClass}
+              placeholder="aus dem Sparkasse S-POS-Vertrag"
+            />
           </div>
         </div>
       </div>
 
-      {/* --------------------------------------------------- Rücksprung */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-3">
+      {/* Rücksprung-Adresse */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl space-y-3">
         <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
           <Link2 className="w-5 h-5 text-emerald-400" />
-          <h3 className="font-bold text-base text-white">Rücksprung-Adresse</h3>
+          <h3 className="font-bold text-base text-white">Rücksprung- &amp; E-Bon-Adresse</h3>
         </div>
         <div>
           <label className="block text-xs font-bold text-slate-300 mb-1">Basis-URL der Kasse</label>
@@ -391,9 +389,8 @@ export function CardPaymentTab({ config, onChange }: CardPaymentTabProps) {
             placeholder="http://openbon.local:3000"
           />
           <p className="text-xs text-slate-500 mt-1">
-            Über diese Adresse kehrt die Händler-App nach der Zahlung zur Kasse zurück. Sie wird
-            außerdem für den QR-Code des digitalen Belegs verwendet. Muss aus dem WLAN der
-            Veranstaltung erreichbar sein.
+            Über diese Adresse kehren Händler-Apps (SumUp / VR Pay:Me / S-POS) nach der Zahlung zurück und
+            wird der QR-Code des digitalen Belegs erzeugt.
           </p>
         </div>
       </div>
@@ -401,8 +398,8 @@ export function CardPaymentTab({ config, onChange }: CardPaymentTabProps) {
       <div className="flex items-start gap-3 bg-slate-900 border border-slate-800 rounded-2xl p-4 text-slate-400">
         <CreditCard className="w-5 h-5 shrink-0 mt-0.5 text-slate-500" />
         <p className="text-xs leading-relaxed">
-          Prüfen Sie jede eingerichtete Zahlart vor dem Fest mit einem Betrag von einem Cent. Ein
-          Terminal, das erst am Abend nicht antwortet, kostet mehr Zeit als jede Voreinstellung.
+          Praxis-Tipp: Teste jede aktivierte Kartenzahlung vor Veranstaltungsbeginn mit 0,01 € und führe am Ende
+          des Festes ggf. den ZVT-Kassenschnitt (06 50) durch.
         </p>
       </div>
     </div>

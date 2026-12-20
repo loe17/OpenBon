@@ -36,7 +36,13 @@ export const DATEV_DEFAULTS = {
   transitAccount: '1360',
 } as const;
 
-export function resolveDatevAccounts(config: DatevExportConfig = {}): Required<Omit<DatevExportConfig, 'consultantNumber' | 'clientNumber'>> {
+export function resolveDatevAccounts(config: DatevExportConfig = {}): {
+  cashAccount: string;
+  revenueAccount19: string;
+  revenueAccount7: string;
+  revenueAccount0: string;
+  transitAccount: string;
+} {
   return {
     cashAccount: config.cashAccount || process.env.DATEV_CASH_ACCOUNT || DATEV_DEFAULTS.cashAccount,
     revenueAccount19: config.revenueAccount19 || DATEV_DEFAULTS.revenueAccount19,
@@ -50,17 +56,25 @@ export function generateDatevZipManifest(csvName: string, pdfNames: string[]): s
   return [`DATEV-Export ${new Date().toISOString()}`, `Stapel: ${csvName}`, ...pdfNames.map((p) => `Beleg: ${p}`)].join('\n');
 }
 
-export function generateDatevCsv(lines: DatevBookingLine[], config: DatevExportConfig = {}): string {
+export function generateDatevCsv(
+  lines: DatevBookingLine[],
+  config: DatevExportConfig & { periodStart?: Date; periodEnd?: Date } = {}
+): string {
   const consultant = config.consultantNumber || '10000';
   const client = config.clientNumber || '10001';
   const now = new Date();
-  
-  const nowFormatted = now.toISOString().replace(/[-:T]/g, '').substring(0, 14);
-  const year = now.getFullYear().toString();
-  const yearStart = `${year}0101`;
 
-  // DATEV Headerzeile 1 (Formatkennzeichen)
-  const header1 = `"EXTF";700;21;"Buchungsstapel";4;${nowFormatted};"";"";"";"";"${consultant}";"${client}";${yearStart};4;${yearStart};${nowFormatted};"OpenBon Kassenbuch";"";1;;;;"EUR";;;;""`;
+  const fmtDate8 = (d: Date) =>
+    `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const nowTimestamp14 = now.toISOString().replace(/[-:T]/g, '').substring(0, 14);
+  const startRef = config.periodStart || lines[0]?.bookingDate || now;
+  const endRef = config.periodEnd || lines[lines.length - 1]?.bookingDate || now;
+  const yearStart = `${startRef.getFullYear()}0101`;
+  const datumVon = fmtDate8(startRef);
+  const datumBis = fmtDate8(endRef);
+
+  // DATEV Headerzeile 1 (EXTF 700, 8-stelliges YYYYMMDD fuer Datum von/bis)
+  const header1 = `"EXTF";700;21;"Buchungsstapel";4;${nowTimestamp14};"";"";"";"";"${consultant}";"${client}";${yearStart};4;${datumVon};${datumBis};"OpenBon Kassenbuch";"";1;;;;"EUR";;;;""`;
 
   // DATEV Headerzeile 2 (Feldbezeichnungen)
   const header2 = `"Umsatz (ohne Soll/Haben-Kz)";"Soll/Haben-Kennzeichen";"WKZ Umsatz";"Kurs";"Basis-Umsatz";"WKZ Basis-Umsatz";"Konto";"Gegenkonto (ohne BU-Schlüssel)";"BU-Schlüssel";"Belegdatum";"Belegfeld 1";"Belegfeld 2";"Skonto";"Buchungstext"`;

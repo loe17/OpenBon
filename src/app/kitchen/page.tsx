@@ -5,6 +5,7 @@ import { useSocket } from '@/components/providers/socket-provider';
 import { playKitchenChime, triggerHapticFeedback } from '@/lib/socket-client';
 import { playVoidAlert } from '@/lib/audio-feedback';
 import { COURSES } from '@/types/domain';
+import { formatSelectedOptions } from '@/lib/format-options';
 import {
   ChefHat,
   Clock,
@@ -737,6 +738,13 @@ function KitchenMonitorContent() {
     );
   }, [tableGroups]);
 
+  // Navbar-Zähler ("N aktiv") live aktualisieren
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('openbon:kds_active_count', { detail: activeTableGroups.length }));
+    }
+  }, [activeTableGroups.length]);
+
   // Aktive Einzelbestellungen (für FIFO / Order-Ansicht)
   const activeOrders = React.useMemo(() => {
     return filteredOrders.filter((o) =>
@@ -853,56 +861,54 @@ function KitchenMonitorContent() {
   });
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 text-white">
+    <div className="h-[calc(100dvh-48px)] flex flex-col overflow-hidden bg-slate-950 text-white">
       {/* Spec 6.4: Storno-Hinweis für die Küche */}
       {voidAlert && (
-        <div className="bg-rose-600 text-white px-4 py-2 text-center text-sm font-black tracking-wide uppercase flex items-center justify-center gap-2 shadow-lg animate-pulse shrink-0">
-          <AlertTriangle className="w-5 h-5" />
+        <div className="bg-rose-600 text-white px-3 py-2 text-center text-xs sm:text-sm font-black tracking-wide uppercase flex items-center justify-center gap-2 shadow-lg animate-pulse shrink-0">
+          <AlertTriangle className="w-5 h-5 shrink-0" />
           <span>{voidAlert} – bitte Storno-Bon beachten, nicht zubereiten</span>
         </div>
       )}
 
-      {/* WERKZEUGLEISTE OBEN (Bild 1: Rückstand, Drucksteuerung, Ausverkauft, Filter, Nach Tisch/Wartezeit, Historie, Neu laden) */}
-      <div className="h-[52px] min-h-[52px] bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between gap-3 shrink-0 shadow-sm z-10">
+      {/* RESPONSIVE WERKZEUGLEISTE OBEN (bricht unter lg sauber um, kein Abschneiden auf 5"-8") */}
+      <div className="bg-slate-900 border-b border-slate-800 px-2.5 sm:px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-sm z-10">
         {/* Links: RÜCKSTAND + Rückstand-Pillen */}
-        <div className="flex items-center gap-2 overflow-hidden flex-1 min-w-0">
+        <div className="flex items-center gap-2 overflow-hidden flex-1 min-w-[200px]">
           <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 shrink-0">
             RÜCKSTAND:
           </span>
-          <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 pr-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 pr-1">
             {backlogMap.size === 0 ? (
               <span className="text-xs text-emerald-400 font-bold whitespace-nowrap">Keine offenen Positionen</span>
             ) : (
               Array.from(backlogMap.entries()).map(([name, qty]) => (
                 <span
                   key={name}
-                  className="bg-slate-800 text-slate-200 border border-slate-700 px-2.5 py-1 rounded-[7px] text-[13px] font-bold whitespace-nowrap shadow-sm shrink-0"
+                  className="bg-slate-800 text-slate-200 border border-slate-700 px-2.5 py-1 rounded-lg text-xs sm:text-[13px] font-bold whitespace-nowrap shrink-0"
                 >
-                  <strong className="text-amber-400">{qty}x</strong> {name}
+                  <strong className="text-amber-400">{qty}×</strong> {name}
                 </span>
               ))
             )}
           </div>
         </div>
 
-        {/* Rechts: Knöpfe (Ausverkauft, Filter, Wartezeit/Nach Tisch, Historie, Neu laden) */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Umschalter: Drucksteuerung vs. Reine Überwachung */}
+        {/* Rechts: Werkzeuge (>=44px Touch, kompakt auf kleinen Screens) */}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleTogglePrintMode}
-            className={`h-10 px-3 rounded-[10px] text-xs font-bold transition border flex items-center gap-1.5 ${
+            className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl text-xs font-bold transition border flex items-center gap-1.5 touch-manipulation ${
               kdsControlsPrinting
-                ? 'bg-amber-500 text-black border-amber-400 font-black shadow-amber-950/40'
+                ? 'bg-amber-500 text-black border-amber-400 font-black'
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
             }`}
-            title="Drucksteuerung"
+            title={kdsControlsPrinting ? 'Monitor steuert Druck' : 'Reine Überwachung'}
           >
-            {kdsControlsPrinting ? <Printer className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            <span className="hidden xl:inline">{kdsControlsPrinting ? 'Monitor steuert Druck' : 'Reine Überwachung'}</span>
+            {kdsControlsPrinting ? <Printer className="w-4 h-4 shrink-0" /> : <Eye className="w-4 h-4 shrink-0" />}
+            <span className="hidden xl:inline">{kdsControlsPrinting ? 'Druck-Steuerung' : 'Überwachung'}</span>
           </button>
 
-          {/* Ausverkauft */}
           <button
             type="button"
             onClick={() => {
@@ -910,87 +916,85 @@ function KitchenMonitorContent() {
               fetchProducts();
               setShowSoldOutModal(true);
             }}
-            className={`h-10 px-3 rounded-[10px] text-xs font-bold transition border flex items-center gap-1.5 ${
+            className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl text-xs font-bold transition border flex items-center gap-1.5 touch-manipulation ${
               soldOutCount > 0
-                ? 'bg-rose-950/80 text-rose-300 border-rose-600 shadow-md font-black'
+                ? 'bg-rose-950/80 text-rose-300 border-rose-600 font-black'
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
             }`}
-            title="Artikel als ausverkauft sperren oder wieder freigeben"
+            title="Ausverkauft verwalten"
           >
-            <Ban className="w-4 h-4 text-rose-400" />
-            <span>Ausverkauft</span>
+            <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="hidden sm:inline">Ausverkauft</span>
             {soldOutCount > 0 && (
-              <span className="bg-rose-600 text-white px-1.5 py-0.2 rounded text-[10px] font-black animate-pulse">
+              <span className="bg-rose-600 text-white px-1.5 py-0.5 rounded text-[10px] font-black">
                 {soldOutCount}
               </span>
             )}
           </button>
 
-          {/* Filter */}
           <button
             type="button"
             onClick={() => {
               triggerHapticFeedback();
               setShowFilterBar(!showFilterBar);
             }}
-            className={`h-10 px-3 rounded-[10px] text-xs font-bold transition border flex items-center gap-1.5 ${
+            className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl text-xs font-bold transition border flex items-center gap-1.5 touch-manipulation ${
               showFilterBar || selectedCategoryIds.length < categories.length
-                ? 'bg-amber-500 text-black border-amber-400 shadow font-black'
+                ? 'bg-amber-500 text-black border-amber-400 font-black'
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
             }`}
           >
-            <Filter className="w-4 h-4" />
-            <span>Filter</span>
+            <Filter className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Filter</span>
             {selectedCategoryIds.length < categories.length && (
-              <span className="bg-black text-amber-300 px-1.5 py-0.2 rounded text-[10px]">
+              <span className="bg-black text-amber-300 px-1.5 py-0.5 rounded text-[10px]">
                 {selectedCategoryIds.length}/{categories.length}
               </span>
             )}
           </button>
 
-          {/* Umschalter Wartezeit / Nach Tisch */}
-          <div className="h-[38px] p-0.5 flex items-center gap-1 bg-slate-950 rounded-[10px] border border-slate-800">
+          <div className="min-h-[42px] p-0.5 flex items-center gap-0.5 bg-slate-950 rounded-xl border border-slate-800">
             <button
+              type="button"
               onClick={() => setViewMode('TABLE')}
-              className={`h-[32px] px-2.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+              className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition flex items-center gap-1 touch-manipulation ${
                 viewMode === 'TABLE' ? 'bg-amber-500 text-black shadow' : 'text-slate-400 hover:text-white'
               }`}
-              title="Nach Tisch"
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Nach Tisch</span>
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>Tisch</span>
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('FIFO')}
-              className={`h-[32px] px-2.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+              className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition flex items-center gap-1 touch-manipulation ${
                 viewMode === 'FIFO' ? 'bg-amber-500 text-black shadow' : 'text-slate-400 hover:text-white'
               }`}
-              title="Wartezeit (Einzelbons)"
             >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Wartezeit</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>FIFO</span>
             </button>
           </div>
 
-          {/* Historie */}
           <button
             type="button"
             onClick={handleOpenHistory}
-            className="h-10 px-3 rounded-[10px] text-xs font-bold transition border bg-slate-800 text-slate-300 border-slate-700 hover:text-white active:scale-95 flex items-center gap-1.5"
+            className="min-h-[42px] px-2.5 sm:px-3 rounded-xl text-xs font-bold transition border bg-slate-800 text-slate-300 border-slate-700 hover:text-white flex items-center gap-1.5 touch-manipulation"
             title="Historie erledigter Tische"
           >
-            <History className="w-4 h-4 text-emerald-400" />
-            <span className="hidden sm:inline">Historie</span>
+            <History className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="hidden md:inline">Historie</span>
           </button>
 
-          {/* Neu laden */}
           <button
+            type="button"
             onClick={() => {
               playKitchenChime();
               fetchKdsOrders();
             }}
-            className="w-10 h-10 rounded-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center justify-center transition"
+            className="w-[42px] h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center justify-center transition touch-manipulation"
             title="Aktualisieren"
+            aria-label="Aktualisieren"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -1056,15 +1060,15 @@ function KitchenMonitorContent() {
         </div>
       )}
 
-      {/* HAUPTBEREICH: TISCH-SPALTEN (Genau ein Tisch/Bon pro Spalte über volle Höhe) */}
+      {/* HAUPTBEREICH: TISCH-SPALTEN (Lesbare Spalten ab 260px, 1 Spalte auf 5", mehrere auf 7"-13") */}
       {viewMode === 'TABLE' ? (
         <div
           className="flex-1 overflow-x-auto overflow-y-hidden p-2.5 min-h-0 max-h-full"
           style={{
             display: 'grid',
             gridAutoFlow: 'column',
-            gridAutoColumns: 'max(200px, calc((100% - 48px) / 7))',
-            gap: '8px',
+            gridAutoColumns: 'minmax(270px, min(340px, calc(100vw - 24px)))',
+            gap: '10px',
           }}
         >
           {loading ? (
@@ -1086,8 +1090,8 @@ function KitchenMonitorContent() {
               const remainingOpenItems = openItems.filter((i) => !selectedItemIds.has(i.id));
 
               const elapsedMinutes = Math.floor((currentTime - table.oldestTimestamp) / 60000);
-              const isUrgent = elapsedMinutes >= 10;
-              const isWarning = elapsedMinutes >= 5 && elapsedMinutes < 10;
+              const isUrgent = elapsedMinutes > 15;
+              const isWarning = elapsedMinutes >= 8 && elapsedMinutes <= 15;
 
               const wantDelayTicket = delayTicketToggles[table.tableKey] ?? kdsPrintDelayTicket;
 
@@ -1145,8 +1149,16 @@ function KitchenMonitorContent() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="font-mono font-extrabold text-base text-amber-400 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`font-mono font-extrabold text-sm px-2.5 py-1 rounded-full shrink-0 ${
+                          isUrgent
+                            ? 'bg-rose-600 text-white'
+                            : isWarning
+                            ? 'bg-amber-500 text-black'
+                            : 'bg-emerald-600/20 text-emerald-300 border border-emerald-600/40'
+                        }`}
+                      >
                         {elapsedMinutes}m
                       </span>
 
@@ -1154,16 +1166,20 @@ function KitchenMonitorContent() {
                         type="button"
                         onClick={() => toggleSelectTableItems(table)}
                         disabled={openItems.length === 0}
-                        title={checkedOpenItems.length === openItems.length && openItems.length > 0 ? 'Auswahl aufheben' : 'Alle Positionen markieren'}
-                        className={`w-6 h-6 rounded-lg border flex items-center justify-center transition active:scale-95 ${
+                        title={
                           checkedOpenItems.length === openItems.length && openItems.length > 0
-                            ? 'bg-emerald-500 text-white border-emerald-400'
+                            ? 'Auswahl aufheben'
+                            : 'Alle Positionen markieren'
+                        }
+                        className={`w-11 h-11 rounded-xl border flex items-center justify-center transition active:scale-95 touch-manipulation ${
+                          checkedOpenItems.length === openItems.length && openItems.length > 0
+                            ? 'bg-emerald-600 text-white border-emerald-400'
                             : checkedOpenItems.length > 0
-                            ? 'bg-emerald-950 text-emerald-300 border-emerald-600/60'
-                            : 'bg-slate-800 text-slate-400 hover:text-white border-slate-700'
+                            ? 'bg-emerald-950 text-emerald-300 border-emerald-600'
+                            : 'bg-slate-800 text-slate-300 hover:text-white border-slate-700'
                         }`}
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        <Check className="w-5 h-5 stroke-[3]" />
                       </button>
                     </div>
                   </div>
@@ -1184,7 +1200,7 @@ function KitchenMonitorContent() {
                             >
                               <span className="truncate" style={{ color: catGroup.color }}>{catGroup.name}</span>
                               <span
-                                className="text-[10px] font-bold px-1.5 py-0.2 rounded-full shrink-0 ml-1"
+                                className="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ml-1"
                                 style={{ backgroundColor: `${catGroup.color}25`, color: catGroup.color }}
                               >
                                 {openCount > 0 ? `${openCount} offen` : 'erledigt'}
@@ -1275,8 +1291,8 @@ function KitchenMonitorContent() {
                 const elapsedMinutes = Math.floor(
                   (currentTime - new Date(order.createdAt).getTime()) / 60000
                 );
-                const isUrgent = elapsedMinutes >= 10;
-                const isWarning = elapsedMinutes >= 5 && elapsedMinutes < 10;
+                const isUrgent = elapsedMinutes > 15;
+                const isWarning = elapsedMinutes >= 8 && elapsedMinutes <= 15;
 
                 return (
                   <div
@@ -1314,7 +1330,7 @@ function KitchenMonitorContent() {
                             ? 'bg-rose-600 text-white'
                             : isWarning
                             ? 'bg-amber-500 text-black'
-                            : 'bg-slate-800 text-slate-300 border border-slate-700'
+                            : 'bg-emerald-600/20 text-emerald-300 border border-emerald-600/40'
                         }`}
                       >
                         <Clock className="w-3.5 h-3.5" />
@@ -1353,9 +1369,9 @@ function KitchenMonitorContent() {
                                 }`}
                               >
                                 <div className="flex-1 min-w-0">
-                                  <div className="font-extrabold text-sm flex items-baseline gap-1.5 flex-wrap">
-                                    <span className="text-amber-400 font-mono text-base font-black">
-                                      {item.quantity}x
+                                  <div className="font-extrabold text-base flex items-baseline gap-1.5 flex-wrap">
+                                    <span className="text-amber-400 font-mono text-lg font-black">
+                                      {item.quantity}×
                                     </span>
                                     <span>{item.productName}</span>
                                     {isVoided && (
@@ -1376,13 +1392,19 @@ function KitchenMonitorContent() {
                                   </div>
 
                                   {item.variantName && (
-                                    <div className="text-xs text-slate-400 ml-5 font-bold">
+                                    <div className="text-xs text-slate-300 ml-6 font-bold">
                                       {item.variantName}
                                     </div>
                                   )}
 
+                                  {formatSelectedOptions(item.selectedOptions) && (
+                                    <div className="text-xs text-amber-300 ml-6 font-bold mt-0.5">
+                                      + {formatSelectedOptions(item.selectedOptions)}
+                                    </div>
+                                  )}
+
                                   {item.customizationText && (
-                                    <div className="text-xs font-black text-rose-300 ml-5 mt-1 bg-rose-950 px-2 py-0.5 rounded-lg border border-rose-800">
+                                    <div className="text-xs font-black text-rose-200 ml-6 mt-1 bg-rose-950 px-2 py-0.5 rounded-lg border border-rose-700 inline-block">
                                       ! {item.customizationText}
                                     </div>
                                   )}
@@ -1390,13 +1412,13 @@ function KitchenMonitorContent() {
 
                                 <div className="flex flex-col items-end gap-1.5 shrink-0">
                                   <div
-                                    className={`w-6 h-6 rounded-lg flex items-center justify-center mt-0.5 border ${
+                                    className={`w-11 h-11 rounded-xl flex items-center justify-center border ${
                                       isDone
                                         ? 'bg-emerald-600 border-emerald-500 text-white'
                                         : 'border-slate-700 bg-slate-800 text-transparent'
                                     }`}
                                   >
-                                    <CheckCircle2 className="w-4 h-4" />
+                                    <CheckCircle2 className="w-5 h-5" />
                                   </div>
                                   {isDone && !isVoided && (
                                     <button
@@ -1677,7 +1699,11 @@ function KitchenMonitorContent() {
                                 <span className="font-black text-amber-300 mr-2">{it.quantity}x</span>
                                 <span className="font-bold text-slate-200">{it.productName}</span>
                                 {it.variantName && <span className="text-slate-400 ml-1">({it.variantName})</span>}
-                                {it.selectedOptions && <div className="text-[11px] text-slate-400 ml-5">{it.selectedOptions}</div>}
+                                {formatSelectedOptions(it.selectedOptions) && (
+                                  <div className="text-[11px] text-amber-300 ml-5 font-semibold">
+                                    + {formatSelectedOptions(it.selectedOptions)}
+                                  </div>
+                                )}
                                 {it.customizationText && (
                                   <div className="text-[11px] font-bold text-rose-300 ml-5">! {it.customizationText}</div>
                                 )}
@@ -1698,7 +1724,7 @@ function KitchenMonitorContent() {
                       <button
                         type="button"
                         onClick={() => void handleRestoreTable(hTable.items)}
-                        className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-98"
+                        className="w-full py-2.5 min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-[0.98]"
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
                         <span>Ganzen Tisch wiederherstellen (auf Monitor holen)</span>
@@ -1732,33 +1758,27 @@ function KitchenMonitorContent() {
 function TableItemCard({
   item,
   isChecked,
-  kdsControlsPrinting,
   onToggleCheck,
-  onToggleDoneDirect,
   onUndo,
 }: {
   item: TableGroupItem;
   isChecked: boolean;
-  kdsControlsPrinting: boolean;
+  kdsControlsPrinting?: boolean;
   onToggleCheck: () => void;
-  onToggleDoneDirect: () => void;
+  onToggleDoneDirect?: () => void;
   onUndo: () => void;
 }) {
   const isDone = item.kdsStatus === 'COMPLETED';
   const isVoided = Boolean(item.isCancelled);
+  const formattedOptions = formatSelectedOptions(item.selectedOptions);
 
   return (
     <div
       onClick={() => {
-        if (isVoided) return;
-        if (isDone) return;
-        if (kdsControlsPrinting) {
-          onToggleCheck();
-        } else {
-          onToggleCheck();
-        }
+        if (isVoided || isDone) return;
+        onToggleCheck();
       }}
-      className={`p-2.5 rounded-lg border select-none transition-all flex items-start justify-between gap-2.5 touch-manipulation cursor-pointer ${
+      className={`p-3 rounded-xl border select-none transition-all flex items-start justify-between gap-2.5 touch-manipulation cursor-pointer min-h-[60px] ${
         isVoided
           ? 'bg-rose-950/50 border-rose-700 text-rose-200 line-through cursor-not-allowed'
           : isDone
@@ -1769,9 +1789,9 @@ function TableItemCard({
       }`}
     >
       <div className="flex-1 min-w-0">
-        <div className="font-extrabold text-sm flex items-baseline gap-1.5 flex-wrap">
-          <span className="text-amber-400 font-mono text-base font-black">
-            {item.quantity}x
+        <div className="font-extrabold text-base flex items-baseline gap-1.5 flex-wrap leading-snug">
+          <span className="text-amber-400 font-mono text-lg font-black">
+            {item.quantity}×
           </span>
           <span className={isChecked ? 'text-emerald-200' : ''}>{item.productName}</span>
           {isVoided && (
@@ -1792,28 +1812,27 @@ function TableItemCard({
         </div>
 
         {item.variantName && (
-          <div className="text-xs text-slate-400 ml-5 font-bold">
+          <div className="text-xs text-slate-300 ml-6 font-bold mt-0.5">
             {item.variantName}
           </div>
         )}
 
-        {item.selectedOptions && (
-          <div className="text-xs text-amber-300/80 ml-5 font-semibold">
-            {item.selectedOptions}
+        {formattedOptions && (
+          <div className="text-xs text-amber-300 ml-6 font-bold mt-0.5">
+            + {formattedOptions}
           </div>
         )}
 
         {item.customizationText && (
-          <div className="text-xs font-black text-rose-300 ml-5 mt-1 bg-rose-950 px-2 py-0.5 rounded-lg border border-rose-800 inline-block">
+          <div className="text-xs font-black text-rose-200 ml-6 mt-1 bg-rose-950 px-2 py-0.5 rounded-lg border border-rose-700 inline-block">
             ! {item.customizationText}
           </div>
         )}
       </div>
 
       <div className="flex flex-col items-end gap-1 shrink-0">
-        {/* Checkbox / Status Icon */}
         <div
-          className={`w-6 h-6 rounded-lg flex items-center justify-center border transition ${
+          className={`w-11 h-11 rounded-xl flex items-center justify-center border transition ${
             isDone
               ? 'bg-slate-800 border-slate-700 text-slate-400'
               : isChecked
@@ -1821,7 +1840,7 @@ function TableItemCard({
               : 'border-slate-700 bg-slate-900 text-transparent hover:border-slate-500'
           }`}
         >
-          {isDone ? <Check className="w-3.5 h-3.5" /> : isChecked ? <Check className="w-4 h-4 stroke-[3]" /> : null}
+          {isDone ? <Check className="w-5 h-5" /> : isChecked ? <Check className="w-6 h-6 stroke-[3]" /> : null}
         </div>
 
         {isDone && !isVoided && (
@@ -1831,7 +1850,7 @@ function TableItemCard({
               e.stopPropagation();
               onUndo();
             }}
-            className="text-[10px] font-bold text-slate-400 hover:text-white underline px-1 py-0.5 mt-0.5"
+            className="text-[11px] font-bold text-slate-400 hover:text-white underline px-2 py-1 min-h-[32px]"
             title="Versehentlich als erledigt markiert? 10 Minuten lang rückgängig machen"
           >
             Rückgängig

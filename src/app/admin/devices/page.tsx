@@ -21,9 +21,11 @@ import {
   Check,
   X,
   AlertTriangle,
+  QrCode,
 } from 'lucide-react';
 
 import { useToast } from '@/components/ui/toast';
+import { QrJoinPanel } from '@/components/admin/devices/qr-join-panel';
 
 interface DeviceItem {
   id: string;
@@ -42,11 +44,28 @@ interface DeviceItem {
 export default function AdminDevicesPage() {
   const { success, error } = useToast();
   const { socket } = useSocket();
+  const [activeTab, setActiveTab] = useState<'devices' | 'qr'>('devices');
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('tab');
+      if (t === 'qr') setActiveTab('qr');
+    }
+  }, []);
+
+  const switchTab = (tab: 'devices' | 'qr') => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      window.history.replaceState(null, '', url.toString());
+    }
+  };
 
   const handleSaveName = async (deviceId: string) => {
     if (!editName.trim()) return;
@@ -155,31 +174,65 @@ export default function AdminDevicesPage() {
   );
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-white p-4 sm:p-6 max-w-7xl mx-auto w-full">
+    <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-white p-3 sm:p-6 max-w-7xl mx-auto w-full">
       {/* Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-800 print:hidden">
         <div className="flex items-center gap-3">
           <div className="bg-cyan-600 text-white p-2.5 rounded-2xl">
             <Users className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-2xl font-black">Live Geräteübersicht & Akku-Monitor</h1>
+            <h1 className="text-xl sm:text-2xl font-black">Geräte &amp; QR-Beitritt</h1>
             <p className="text-xs text-slate-400">
-              Überwache verbundene Smartphones, Tablets, Akkustände und Uptime im Festzelt-WLAN
+              Live-Monitor für Smartphones/Tablets, Akkustände &amp; QR-Beitrittscodes für Stationen
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        {activeTab === 'devices' && (
           <button
+            type="button"
             onClick={fetchDevices}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-semibold text-slate-300 transition"
+            className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-semibold text-slate-300 transition"
           >
             <RefreshCw className="w-4 h-4" />
             <span>Aktualisieren</span>
           </button>
-        </div>
+        )}
       </div>
+
+      {/* 2-Tab Navigation */}
+      <div className="flex items-center gap-2 mb-5 overflow-x-auto no-scrollbar print:hidden">
+        <button
+          type="button"
+          onClick={() => switchTab('devices')}
+          className={`min-h-[46px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition shrink-0 ${
+            activeTab === 'devices'
+              ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-950/40'
+              : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+          }`}
+        >
+          <Smartphone className="w-4 h-4" />
+          <span>Aktive Geräte ({devices.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => switchTab('qr')}
+          className={`min-h-[46px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition shrink-0 ${
+            activeTab === 'qr'
+              ? 'bg-blue-600 text-white shadow-lg shadow-blue-950/40'
+              : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+          }`}
+        >
+          <QrCode className="w-4 h-4" />
+          <span>QR-Beitritt &amp; Links</span>
+        </button>
+      </div>
+
+      {activeTab === 'qr' ? (
+        <QrJoinPanel />
+      ) : (
+        <>
 
       {/* Stats Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
@@ -443,6 +496,8 @@ export default function AdminDevicesPage() {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

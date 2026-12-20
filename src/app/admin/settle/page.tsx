@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { formatCents } from '@/lib/utils';
 import { useToast } from '@/components/ui/toast';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { triggerHapticFeedback } from '@/lib/socket-client';
 import { useSocket } from '@/components/providers/socket-provider';
 import PinModal from '@/components/auth/pin-modal';
@@ -152,9 +153,21 @@ export interface WaiterStat {
 
 type MainTab = 'SETTLE' | 'STAFF' | 'STATS';
 
+function isNonStaffAccount(name?: string | null): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  return (
+    /^Gast\s*\(/i.test(trimmed) ||
+    /^Terminal Kiosk$/i.test(trimmed) ||
+    /^SB-Kiosk$/i.test(trimmed) ||
+    /^Selbstbedienung$/i.test(trimmed)
+  );
+}
+
 function AdminSettleContent() {
   const params = useSearchParams();
   const { success, error: toastError, warning } = useToast();
+  const { confirm } = useConfirm();
 
   const [mainTab, setMainTab] = useState<MainTab>(() => {
     const t = params.get('tab');
@@ -226,7 +239,7 @@ function AdminSettleContent() {
         const data = await wRes.json();
         if (Array.isArray(data)) {
           data.forEach((w: { name?: string; waiterNumber?: number | null; isSettled?: boolean; lastSettledAt?: string | null }) => {
-            if (w.name) {
+            if (w.name && !isNonStaffAccount(w.name)) {
               names.add(w.name);
               rawList.push({ name: w.name, waiterNumber: w.waiterNumber, isSettled: w.isSettled, lastSettledAt: w.lastSettledAt });
             }
@@ -361,10 +374,12 @@ function AdminSettleContent() {
         const repData = await repRes.json();
         const statMap = new Map<string, WaiterStat>();
         if (repData && Array.isArray(repData.waiterStats)) {
-          repData.waiterStats.forEach((ws: WaiterStat) => statMap.set(ws.waiterName, ws));
+          repData.waiterStats.forEach((ws: WaiterStat) => {
+            if (!isNonStaffAccount(ws.waiterName)) statMap.set(ws.waiterName, ws);
+          });
         }
         currentWaiters.forEach((w) => {
-          if (!statMap.has(w.name)) {
+          if (!isNonStaffAccount(w.name) && !statMap.has(w.name)) {
             statMap.set(w.name, {
               waiterName: w.name,
               totalGross: 0,
@@ -449,6 +464,14 @@ function AdminSettleContent() {
   };
 
   const deleteProfile = async (id: string) => {
+    const ok = await confirm({
+      title: 'Trinkgeld-Profil löschen?',
+      message: 'Bedienungen mit diesem Profil wechseln zurück auf das Standard-Profil.',
+      confirmText: 'Löschen',
+      cancelText: 'Abbrechen',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       const res = await fetch(`/api/tip-profiles/${id}`, { method: 'DELETE' });
       if (res.ok) {
@@ -498,6 +521,14 @@ function AdminSettleContent() {
   };
 
   const deleteWaiter = async (id: string) => {
+    const ok = await confirm({
+      title: 'Bedienung entfernen?',
+      message: 'Das Bedienungsprofil wird dauerhaft entfernt. Bestehende Buchungen bleiben erhalten.',
+      confirmText: 'Entfernen',
+      cancelText: 'Abbrechen',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       const res = await fetch(`/api/waiters/${id}`, { method: 'DELETE' });
       if (res.ok) {
@@ -640,42 +671,42 @@ function AdminSettleContent() {
         </div>
 
         {/* 3 Haupt-Reiter */}
-        <div className="flex items-center gap-1.5 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 self-start md:self-auto">
+        <div className="flex items-center gap-1.5 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 self-start md:self-auto overflow-x-auto no-scrollbar max-w-full">
           <button
             type="button"
             onClick={() => setMainTab('SETTLE')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition shadow ${
+            className={`min-h-[42px] flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition shadow shrink-0 ${
               mainTab === 'SETTLE'
                 ? 'bg-blue-600 text-white shadow-blue-950/50'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
             <Calculator className="w-4 h-4" />
-            <span>Kassensturz &amp; Abrechnung</span>
+            <span>Kassensturz</span>
           </button>
           <button
             type="button"
             onClick={() => setMainTab('STAFF')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition shadow ${
+            className={`min-h-[42px] flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition shadow shrink-0 ${
               mainTab === 'STAFF'
                 ? 'bg-blue-600 text-white shadow-blue-950/50'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>Bedienungen &amp; Trinkgeld-Regeln</span>
+            <span>Personal &amp; Trinkgeld</span>
           </button>
           <button
             type="button"
             onClick={() => setMainTab('STATS')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition shadow ${
+            className={`min-h-[42px] flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition shadow shrink-0 ${
               mainTab === 'STATS'
                 ? 'bg-blue-600 text-white shadow-blue-950/50'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
             <Coins className="w-4 h-4" />
-            <span>Live-Umsatzübersicht</span>
+            <span>Live-Umsätze</span>
           </button>
         </div>
       </div>
@@ -1904,9 +1935,60 @@ function AdminSettleContent() {
             </form>
           </div>
 
-          {/* Kellner-Tabelle */}
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
-            <div className="overflow-x-auto">
+          {/* Kellner-Tabelle / Mobile Cards */}
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl space-y-4">
+            {/* Mobile Cards (<md) */}
+            <div className="md:hidden space-y-2.5">
+              {staffList.length === 0 ? (
+                <div className="py-6 text-center text-slate-500 text-xs">Keine Bedienungen angelegt.</div>
+              ) : (
+                staffList.map((w) => {
+                  const activeProfile = profiles.find((p) => p.id === w.tipProfileId) || profiles.find((p) => p.isDefault);
+                  return (
+                    <div key={w.id} className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-white flex items-center gap-2">
+                            <span>{w.name}</span>
+                            {w.waiterNumber ? (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-blue-800 text-[11px] font-mono text-blue-300 font-normal">
+                                #{w.waiterNumber}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            PIN: <span className="font-mono text-slate-300">{w.pin}</span> ·{' '}
+                            {activeProfile ? `${activeProfile.waiterPercent}% Kellner` : '100% Kellner'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => deleteWaiter(w.id)}
+                          className="w-10 h-10 flex items-center justify-center text-slate-400 hover:text-rose-400 rounded-xl bg-slate-900 border border-slate-800"
+                          title="Entfernen"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <select
+                        value={w.tipProfileId || ''}
+                        onChange={(e) => assignProfileToWaiter(w.id, e.target.value || null)}
+                        className="w-full min-h-[42px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200"
+                      >
+                        <option value="">Standard-Profil (Default: 100%)</option>
+                        {profiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.waiterPercent}% Bedienung)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 font-bold text-xs uppercase tracking-wider">
@@ -2178,7 +2260,70 @@ function AdminSettleContent() {
                 Noch keine Schicht-Umsätze erfasst.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                {/* Mobile Cards (<md) */}
+                <div className="md:hidden space-y-2.5">
+                  {waiterStats.map((w) => {
+                    const prof = getWaiterProfile(w.waiterName);
+                    const waiterTipShare = (w.tips * prof.waiterPercent) / 100;
+                    const cashToHandOver = Math.max(0, w.cashGross - waiterTipShare);
+                    return (
+                      <div key={w.waiterName} className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-white text-sm">{w.waiterName}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {w.transactionCount} Vorgänge · {prof.name}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] text-amber-400 font-bold uppercase block">Barabgabe</span>
+                            <span className="font-mono font-black text-base text-amber-400">
+                              {formatCents(Math.round(cashToHandOver * 100))}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 text-center text-xs bg-slate-900 rounded-xl p-2 border border-slate-800 font-mono">
+                          <div>
+                            <span className="text-[10px] text-slate-500 block font-sans">Gesamt</span>
+                            <span className="font-bold text-white">
+                              {formatCents(Math.round((w.totalGross ?? 0) * 100))}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-500 block font-sans">Bar</span>
+                            <span className="text-emerald-400">
+                              {formatCents(Math.round((w.cashGross ?? 0) * 100))}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-500 block font-sans">Karte</span>
+                            <span className="text-purple-300">
+                              {formatCents(Math.round((w.cardGross ?? 0) * 100))}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMainTab('SETTLE');
+                            setSelected(w.waiterName);
+                            void (async () => {
+                              const ok = await loadReport(w.waiterName);
+                              if (ok) setStep(2);
+                            })();
+                          }}
+                          className="w-full min-h-[42px] bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-800 text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <Calculator className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Kassensturz starten</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-800 text-slate-400 font-bold text-xs uppercase tracking-wider">
@@ -2261,6 +2406,7 @@ function AdminSettleContent() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         </div>

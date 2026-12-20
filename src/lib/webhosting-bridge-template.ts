@@ -3,6 +3,12 @@
  * Ermöglicht den Abruf von E-Bons und Speisekarten ohne DynDNS oder Portfreigaben.
  */
 
+function escapePhpSingleQuote(val: string): string {
+  return String(val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'");
+}
+
 export function generateIndexPhp(config: { syncToken: string; eventName: string; defaultBaseUrl: string }): string {
   return `<?php
 /**
@@ -14,8 +20,8 @@ export function generateIndexPhp(config: { syncToken: string; eventName: string;
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: SAMEORIGIN');
 
-$syncToken = '${config.syncToken.replace(/'/g, "\\'")}';
-$eventName = '${(config.eventName || 'Vereinsfest').replace(/'/g, "\\'")}';
+$syncToken = '${escapePhpSingleQuote(config.syncToken)}';
+$eventName = '${escapePhpSingleQuote(config.eventName || 'Vereinsfest')}';
 
 // 0. Aktuellen Festnamen dynamisch aus event.json laden (falls von OpenBon synchronisiert)
 $eventFile = __DIR__ . '/event.json';
@@ -191,7 +197,7 @@ function renderReceiptPage($code, $data, $defaultEventName) {
             <div class="card">
                 <div class="header">
                     <div class="event-name"><?= htmlspecialchars($eventName) ?></div>
-                    <div class="sub-header">Offizieller digitaler Kassenbeleg (§ 33 KassenSichV)</div>
+                    <div class="sub-header">Digitaler Kassenbeleg (Vereins- & Festbetrieb)</div>
                 </div>
 
                 <div class="meta-row">
@@ -394,7 +400,7 @@ export function generateApiPhp(config: { syncToken: string }): string {
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 
-$expectedToken = '${config.syncToken.replace(/'/g, "\\'")}';
+$expectedToken = '${escapePhpSingleQuote(config.syncToken)}';
 $clientToken = $_SERVER['HTTP_X_BRIDGE_TOKEN'] ?? ($_GET['token'] ?? '');
 
 // 1. Sicherheitsschlüssel prüfen

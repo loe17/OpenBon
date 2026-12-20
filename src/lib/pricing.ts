@@ -22,10 +22,17 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function resolveCents(centsVal: number | null | undefined, euroVal: number | null | undefined): number {
+export function resolveMoneyCents(
+  centsVal: number | null | undefined,
+  euroVal: number | null | undefined
+): number {
   if (typeof centsVal === 'number' && Number.isFinite(centsVal)) return Math.round(centsVal);
   if (typeof euroVal === 'number' && Number.isFinite(euroVal)) return toCents(euroVal);
   return 0;
+}
+
+function resolveCents(centsVal: number | null | undefined, euroVal: number | null | undefined): number {
+  return resolveMoneyCents(centsVal, euroVal);
 }
 
 export interface TaxableLine {
@@ -206,9 +213,9 @@ export function computeCheckout(input: CheckoutInput): CheckoutResult {
       target.baseCents += netCentsAdd;
       target.taxCents += surchargeCents - netCentsAdd;
       target.grossCents += surchargeCents;
-      target.base = round2((target.base ?? 0) + toEuro(netCentsAdd));
-      target.tax = round2((target.tax ?? 0) + toEuro(surchargeCents - netCentsAdd));
-      target.gross = round2((target.gross ?? 0) + toEuro(surchargeCents));
+      target.base = toEuro(target.baseCents);
+      target.tax = toEuro(target.taxCents);
+      target.gross = toEuro(target.grossCents);
     } else {
       splits.push({
         rate,
@@ -223,16 +230,45 @@ export function computeCheckout(input: CheckoutInput): CheckoutResult {
     }
   }
 
-  const netTotal = round2(splits.reduce((s, x) => s + (x.base ?? 0), 0));
-  const taxTotal = round2(splits.reduce((s, x) => s + (x.tax ?? 0), 0));
+  // Rabatt anteilig (pro-rata) auf die Steuersplits umlegen (§ 17 UStG:
+  // MwSt schuldet man nur auf das tatsaechlich vereinbarte Entgelt).
+  if (discountCents > 0) {
+    const totalSplitGross = splits.reduce((s, x) => s + x.grossCents, 0);
+    if (totalSplitGross > 0) {
+      const effectiveDiscount = Math.min(discountCents, totalSplitGross);
+      let remaining = effectiveDiscount;
+      for (let i = 0; i < splits.length; i++) {
+        const sp = splits[i];
+        const share =
+          i === splits.length - 1
+            ? remaining
+            : Math.min(remaining, Math.round((effectiveDiscount * sp.grossCents) / totalSplitGross));
+        remaining -= share;
+        const newGross = Math.max(0, sp.grossCents - share);
+        const newNet = sp.rate > 0 ? Math.round(newGross / (1 + sp.rate / 100)) : newGross;
+        const newTax = newGross - newNet;
+        sp.grossCents = newGross;
+        sp.baseCents = newNet;
+        sp.taxCents = newTax;
+        sp.gross = toEuro(newGross);
+        sp.base = toEuro(newNet);
+        sp.tax = toEuro(newTax);
+      }
+    }
+  }
+
+  const netCentsFinal = splits.reduce((s, x) => s + x.baseCents, 0);
+  const taxCentsFinal = splits.reduce((s, x) => s + x.taxCents, 0);
+  const netTotal = toEuro(netCentsFinal);
+  const taxTotal = toEuro(taxCentsFinal);
 
   return {
     ...breakdown,
     splits,
     netTotal,
     taxTotal,
-    netCents: toCents(netTotal),
-    taxCents: toCents(taxTotal),
+    netCents: netCentsFinal,
+    taxCents: taxCentsFinal,
     surchargeCents,
     surchargeTotal: toEuro(surchargeCents),
     discountCents,
@@ -364,9 +400,13 @@ export function isHappyHourActive(config: HappyHourConfig, targetDate: Date = ne
 export interface EffectivePrice {
   /** Cent-hart (primär) */
   priceCents: number;
+  /** Alias für UI-Komponenten */
+  effectivePriceCents: number;
   /** Legacy Euro-Alias */
   price: number;
   isHappyHour: boolean;
+  /** Alias für UI-Komponenten */
+  isHappyHourActive: boolean;
   ruleName?: string;
 }
 
@@ -395,8 +435,10 @@ export function getEffectiveProductPrice(
           if (cents !== null) {
             return {
               priceCents: cents,
+              effectivePriceCents: cents,
               price: toEuro(cents),
               isHappyHour: true,
+              isHappyHourActive: true,
               ruleName: matchingRule.name ?? (matchingRule as { label?: string }).label,
             };
           }
@@ -422,8 +464,10 @@ export function getEffectiveProductPrice(
     if (cents !== null) {
       return {
         priceCents: cents,
+        effectivePriceCents: cents,
         price: toEuro(cents),
         isHappyHour: true,
+        isHappyHourActive: true,
       };
     }
   }
@@ -431,7 +475,9 @@ export function getEffectiveProductPrice(
   const base = productBaseCents(product) ?? 0;
   return {
     priceCents: base,
+    effectivePriceCents: base,
     price: toEuro(base),
     isHappyHour: false,
+    isHappyHourActive: false,
   };
 }

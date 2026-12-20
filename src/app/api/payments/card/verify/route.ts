@@ -1,15 +1,13 @@
 import { NextResponse } from 'next/server';
 import { verifyCardCallback } from '@/lib/payment/callback-signature';
+import { requireApiAuth } from '@/lib/api-guard';
 
 export const dynamic = 'force-dynamic';
 
-/**
- * N2.1 Serverseitige Verifikation einer Karten-App-Rueckkehr.
- * Die Callback-Seite ruft diesen Endpunkt auf, BEVOR sie ein Ergebnis in den
- * SessionStorage schreibt - unbezeichnete oder gefaelschte Rueckspruenge
- * werden nicht mehr als autorisierte Zahlung durchgereicht.
- */
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const result = await verifyCardCallback(body);

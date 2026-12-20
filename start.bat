@@ -2,8 +2,6 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-REM Version aus package.json lesen, damit hier nie wieder eine veraltete
-REM Nummer steht (stand zuvor fest auf v0.2.1, waehrend v0.3.8 lief).
 for /f "usebackq tokens=2 delims=:," %%v in (`findstr /r /c:"\"version\"" package.json`) do (
   set RAWVER=%%v
   goto :gotver
@@ -19,13 +17,10 @@ echo   OPENBON KASSENSYSTEM - VERSION v!APPVER!
 echo ========================================================
 echo.
 
-set PORT=3000
-set HA_ROLE=PRIMARY
+if not defined PORT set PORT=3000
+if /i "%~1"=="--prod" set NODE_ENV=production
 
-echo [1/2] Pruefe und synchronisiere Datenbank-Schema...
-
-REM M6.2: Schema-Abgleich OHNE stillen Datenverlust. Nur mit expliziter
-REM Freigabe (set OPENBON_ALLOW_DATA_LOSS=1) werden Daten veraenderungen akzeptiert.
+echo [1/3] Pruefe und synchronisiere Datenbank-Schema...
 call npx prisma db push --skip-generate > "%TEMP%\openbon_dbpush.out" 2>&1
 if !ERRORLEVEL! neq 0 (
   findstr /i /c:"data loss" "%TEMP%\openbon_dbpush.out" >nul 2>&1
@@ -33,11 +28,11 @@ if !ERRORLEVEL! neq 0 (
     type "%TEMP%\openbon_dbpush.out"
     echo.
     if /i "!OPENBON_ALLOW_DATA_LOSS!"=="1" (
-      echo   Freigabe aktiv - Abgleich MIT Datenverlustrisiko wird ausgefuehrt...
+      echo   Freigabe aktiv - Schema-Abgleich wird ausgefuehrt...
       call npx prisma db push --accept-data-loss --skip-generate
     ) else (
-      echo   ABBRUCH: Das neue Schema wuerde bestehende Daten verlieren.
-      echo   Es wurde NICHTS geloescht. Backup ziehen und dann bewusst freigeben:
+      echo   ABBRUCH: Schema-Update wuerde veraltete Spalten/Tabellen entfernen.
+      echo   Bitte zuerst Backup sichern und dann mit Freigabe starten:
       echo     set OPENBON_ALLOW_DATA_LOSS=1
       if exist "%TEMP%\openbon_dbpush.out" del "%TEMP%\openbon_dbpush.out" >nul 2>&1
       pause
@@ -56,16 +51,17 @@ if !ERRORLEVEL! neq 0 (
 )
 if exist "%TEMP%\openbon_dbpush.out" del "%TEMP%\openbon_dbpush.out" >nul 2>&1
 
-echo.
-echo [2/2] Starte OpenBon Server auf Port 3000...
-echo ========================================================
-echo   Lokal im Browser:    http://localhost:3000
-echo   Tablets / Mobil:     http://[DEINE-IP]:3000
-echo ========================================================
-echo.
-
-REM Sitzungsschluessel anlegen, bevor der Server startet
+echo [2/3] Pruefe Sitzungsschluessel...
 call node scripts\ensure-secret.js
+
+echo.
+echo [3/3] Starte OpenBon Server auf Port !PORT!...
+echo ========================================================
+echo   Lokal im Browser:    http://localhost:!PORT!
+echo   Tablets / Mobil:     http://[DEINE-IP]:!PORT!
+echo   Hinweis: Mit "start.bat --prod" im Produktionsmodus starten.
+echo ========================================================
+echo.
 
 node server.js
 pause

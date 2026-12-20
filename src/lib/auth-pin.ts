@@ -58,6 +58,12 @@ export function secureCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function staffRoleMatchesStation(staffRole: string, station: StationPinType): boolean {
+  if (staffRole === 'ADMIN') return true;
+  if (station === 'POS') return staffRole === 'POS' || staffRole === 'POS_CASHIER';
+  return staffRole === station;
+}
+
 /**
  * Prüft eine PIN gegen die Datenbank (Staff-Profile & EventConfig).
  */
@@ -69,13 +75,13 @@ export async function verifyStationPin(
   if (!cleanPin) return false;
 
   try {
-    // 1. Zuerst Staff-Tabelle mit Rollen prüfen
+    // 1. Zuerst Staff-Tabelle mit Rollen prüfen (inkl. POS <-> POS_CASHIER Mapping)
     const staffMembers = await prisma.staff.findMany({
       where: { isActive: true },
     });
 
     for (const member of staffMembers) {
-      if (member.role === station || (member.role === 'ADMIN' && station !== 'ADMIN')) {
+      if (staffRoleMatchesStation(member.role, station)) {
         if (verifyPinHash(cleanPin, member.pinHash)) {
           return true;
         }

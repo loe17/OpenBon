@@ -21,14 +21,12 @@ import { triggerHapticFeedback } from '@/lib/socket-client';
 import { useToast } from '@/components/ui/toast';
 import type { EventConfigDTO } from '@/types/domain';
 import { GeneralTab } from './tabs/GeneralTab';
-import { PrintersTab } from './tabs/PrintersTab';
 import { SecurityTab } from './tabs/SecurityTab';
 import { FiscalTab } from './tabs/FiscalTab';
-import { SnapshotsTab } from './tabs/SnapshotsTab';
 import { ReceiptTab } from './tabs/ReceiptTab';
 import { CardPaymentTab } from './tabs/CardPaymentTab';
 
-type SettingsTab = 'GENERAL' | 'RECEIPT' | 'PRINTERS' | 'CARDS' | 'SECURITY' | 'FISCAL' | 'SNAPSHOTS';
+type SettingsTab = 'GENERAL' | 'RECEIPT' | 'CARDS' | 'SECURITY' | 'FISCAL';
 
 export default function AdminSettingsPage() {
   const router = useRouter();
@@ -70,7 +68,21 @@ export default function AdminSettingsPage() {
 
   useEffect(() => {
     fetchConfig();
-  }, []);
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab')?.toUpperCase();
+      if (tabParam === 'PRINTERS') {
+        router.replace('/admin/printers?tab=options');
+        return;
+      }
+      if (tabParam === 'SNAPSHOTS') {
+        router.replace('/admin/backup?tab=templates');
+        return;
+      }
+      if (tabParam && ['GENERAL', 'RECEIPT', 'CARDS', 'SECURITY', 'FISCAL'].includes(tabParam)) {
+        setActiveTab(tabParam as SettingsTab);
+      }
+    }
+  }, [router]);
 
   const handleConfigUpdate = (updates: Partial<EventConfigDTO>) => {
     setConfig((prev) => (prev ? { ...prev, ...updates } : null));
@@ -266,14 +278,12 @@ export default function AdminSettingsPage() {
     );
   }
 
-  const tabs: { id: SettingsTab; label: string; icon: any }[] = [
+  const tabs: { id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'GENERAL', label: 'Allgemein', icon: Building2 },
-    { id: 'RECEIPT', label: 'Bonlayout & Vorschau', icon: Receipt },
-    { id: 'PRINTERS', label: 'Drucker', icon: Printer },
-    { id: 'CARDS', label: 'Kartenzahlung (Beta)', icon: CreditCard },
+    { id: 'RECEIPT', label: 'Bonlayout', icon: Receipt },
+    { id: 'CARDS', label: 'Kartenzahlung', icon: CreditCard },
     { id: 'SECURITY', label: 'Sicherheit & PINs', icon: Lock },
-    { id: 'FISCAL', label: 'Fiskal & Steuern (Beta)', icon: Percent },
-    { id: 'SNAPSHOTS', label: 'Vorlagen & Snapshots', icon: Sparkles },
+    { id: 'FISCAL', label: 'Steuern & DATEV', icon: Percent },
   ];
 
   return (
@@ -285,9 +295,9 @@ export default function AdminSettingsPage() {
             <Settings className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-2xl font-black">Systemeinstellungen</h1>
+            <h1 className="text-xl sm:text-2xl font-black">Systemeinstellungen</h1>
             <p className="text-xs text-slate-400">
-              Zentrale Konfiguration für Veranstaltungsdaten, Drucker, PINs und Fiskalisierung
+              Veranstaltungsdaten, Bonlayout, Kartenzahlung, PINs &amp; Steuern
             </p>
           </div>
         </div>
@@ -349,16 +359,12 @@ export default function AdminSettingsPage() {
         )}
         {activeTab === 'RECEIPT' && <ReceiptTab config={config} onChange={handleConfigUpdate} printers={printers} />}
         {activeTab === 'CARDS' && <CardPaymentTab config={config} onChange={handleConfigUpdate} />}
-        {activeTab === 'PRINTERS' && (
-          <PrintersTab config={config} onChange={handleConfigUpdate} printers={printers} />
-        )}
         {activeTab === 'SECURITY' && (
           <SecurityTab config={config} onChange={handleConfigUpdate} />
         )}
         {activeTab === 'FISCAL' && (
           <FiscalTab config={config} onChange={handleConfigUpdate} />
         )}
-        {activeTab === 'SNAPSHOTS' && <SnapshotsTab />}
       </div>
 
       {/* Unsaved Changes Confirmation Modal (Rein internes In-App Modal) */}

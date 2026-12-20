@@ -4,10 +4,9 @@ import { VrPayMeAdapter } from '../lib/payment/adapters/vr-payme';
 import { PUBLIC_PATHS } from '../middleware';
 
 describe('SoftPOS Companion Terminal & VR Pay:Me Integration (v0.4.51)', () => {
-  it('should allow public access to the companion card terminal page in middleware', () => {
-    expect(PUBLIC_PATHS).toContain('/pos/card-terminal');
+  it('should keep payment callback API public and not whitelist companion page as unauthenticated API', () => {
+    expect(PUBLIC_PATHS).not.toContain('/pos/card-terminal');
     expect(PUBLIC_PATHS).toContain('/api/payments/callback');
-    expect(PUBLIC_PATHS).toContain('/payment/callback');
   });
 
   it('should resolve VrPayMeAdapter via registry using various aliases', () => {
@@ -49,7 +48,8 @@ describe('SoftPOS Companion Terminal & VR Pay:Me Integration (v0.4.51)', () => {
       expect(parsedUrl.searchParams.get('amount')).toBe('2450');
       expect(parsedUrl.searchParams.get('amountDecimal')).toBe('24.50');
       expect(parsedUrl.searchParams.get('terminalId')).toBe('TERM-12345');
-      expect(parsedUrl.searchParams.get('apiKey')).toBe('KEY-XYZ');
+      // Sicherheit (v0.5.0): API-Key darf niemals im Klartext-Deep-Link landen
+      expect(parsedUrl.searchParams.get('apiKey')).toBeNull();
       expect(parsedUrl.searchParams.get('reference')).toBe('ORD-9876');
       expect(parsedUrl.searchParams.get('callbackSuccess')).toContain('http://192.168.1.100:3000');
     }

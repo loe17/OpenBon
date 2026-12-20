@@ -7,7 +7,7 @@ const prisma = new PrismaClient();
 const BASE_URL = process.env.TEST_URL || 'http://127.0.0.1:3000';
 const TARGET_DIR = path.resolve(__dirname, '..', 'screenshots', 'aktuell');
 const DOCS_DIR = path.resolve(__dirname, '..', 'public', 'docs', 'images');
-const ARTIFACT_DIR = path.resolve('C:/Users/Lukas/.gemini/antigravity/brain/ff716bcb-79e1-4812-97e7-476ba9c8cdc1/scratch/screenshots');
+const ARTIFACT_DIR = process.env.SCREENSHOT_ARTIFACT_DIR ? path.resolve(process.env.SCREENSHOT_ARTIFACT_DIR) : null;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -70,7 +70,7 @@ async function captureScreen(page, filename, width = 1280, height = 800) {
 
   const targetPath = path.join(TARGET_DIR, `${filename}.png`);
   const docsPath = path.join(DOCS_DIR, `${filename}.png`);
-  const artifactPath = path.join(ARTIFACT_DIR, `${filename}.png`);
+  const artifactPath = ARTIFACT_DIR ? path.join(ARTIFACT_DIR, `${filename}.png`) : null;
 
   await page.screenshot({ path: targetPath, fullPage: false });
   let stat = fs.statSync(targetPath);
@@ -90,9 +90,11 @@ async function captureScreen(page, filename, width = 1280, height = 800) {
   try {
     fs.copyFileSync(targetPath, docsPath);
   } catch (e) {}
-  try {
-    fs.copyFileSync(targetPath, artifactPath);
-  } catch (e) {}
+  if (artifactPath) {
+    try {
+      fs.copyFileSync(targetPath, artifactPath);
+    } catch (e) {}
+  }
 
   console.log(`[✓] ${filename}.png (${width}x${height}) - ${stat.size} Bytes`);
 }
@@ -105,7 +107,7 @@ async function run() {
   if (!fs.existsSync(DOCS_DIR)) {
     fs.mkdirSync(DOCS_DIR, { recursive: true });
   }
-  if (!fs.existsSync(ARTIFACT_DIR)) {
+  if (ARTIFACT_DIR && !fs.existsSync(ARTIFACT_DIR)) {
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   }
 
@@ -501,12 +503,11 @@ async function run() {
       { name: '02_setup_wizard', path: '/setup', width: 1280, height: 800 },
       { name: '08_kitchen_kds', path: '/kitchen', width: 1280, height: 800 },
       { name: '09_kiosk_self_order', path: '/kiosk', width: 1080, height: 1920 },
-      { name: '10_customer_display', path: '/customer-display', width: 1280, height: 800 },
       { name: '11_guest_table_menu', path: '/guest/table/1', width: 390, height: 844 },
       { name: '12_receipt_ebon', path: '/receipt/SAMPLE-EBON-1234', width: 420, height: 800 },
       { name: '13_team_chat', path: '/chat', width: 1280, height: 800 },
-      { name: '14_taps_flow_monitor', path: '/taps', width: 1280, height: 800 },
-      { name: '15_virtual_printer', path: '/virtual-printer', width: 1280, height: 800 },
+      { name: '14_taps_flow_monitor', path: '/admin/inventory?tab=taps', width: 1280, height: 800 },
+      { name: '15_virtual_printer', path: '/admin/virtual-printer', width: 1280, height: 800 },
     ];
 
     for (const sc of displayScreens) {
@@ -611,11 +612,9 @@ async function run() {
         if (sc.name === '37_admin_settings') {
           const settingTabs = [
             { label: 'Bonlayout', name: '37a_admin_settings_receipt' },
-            { label: 'Drucker', name: '37b_admin_settings_printers' },
             { label: 'Kartenzahlung', name: '37c_admin_settings_cards' },
             { label: 'Sicherheit', name: '37d_admin_settings_security' },
-            { label: 'Fiskal', name: '37e_admin_settings_fiscal' },
-            { label: 'Vorlagen', name: '37f_admin_settings_snapshots' },
+            { label: 'Steuern', name: '37e_admin_settings_fiscal' },
           ];
           for (const tab of settingTabs) {
             try {
@@ -630,6 +629,13 @@ async function run() {
               console.warn(`[WARN] Settings-Tab ${tab.name} übersprungen:`, tabErr.message);
             }
           }
+          // Druckoptionen & Vorlagen liegen ab v0.5.0 in /admin/printers & /admin/backup
+          await page.goto(`${BASE_URL}/admin/printers?tab=options`, { waitUntil: 'networkidle2', timeout: 12000 });
+          await sleep(1200);
+          await captureScreen(page, '37b_admin_settings_printers', 1280, 800);
+          await page.goto(`${BASE_URL}/admin/backup?tab=templates`, { waitUntil: 'networkidle2', timeout: 12000 });
+          await sleep(1200);
+          await captureScreen(page, '37f_admin_settings_snapshots', 1280, 800);
         }
       } catch (err) {
         console.warn(`[WARN] Fehler bei ${sc.name}:`, err.message);

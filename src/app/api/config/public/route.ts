@@ -40,7 +40,6 @@ export async function GET() {
         kdsControlsPrinting: false,
         kdsPrintDelayTicket: true,
         kdsNotifyWaitersOnReady: false,
-
         lockStartScreen: true,
         activeTheme: 'dark',
         waiterAutoLockMinutes: 0,
@@ -50,43 +49,52 @@ export async function GET() {
         receiptShowTimestamp: true,
         receiptShowWaiter: true,
         receiptShowTable: true,
-        receiptShowTse: true,
+        receiptShowTse: false,
         receiptTableFontSize: 3,
         receiptSingleItemFoodSlips: true,
         receiptSingleItemDrinkSlips: true,
-        haRole: 'STANDALONE',
-        haPartnerUrl: null,
-        haAutoFailover: false,
-        haAutoFailback: true,
+        activeCardProvider: 'SUMUP',
+        cardSumupEnabled: false,
+        cardVrPayEnabled: false,
+        cardSparkasseEnabled: false,
+        cardZvtEnabled: false,
+        tseProvider: 'NONE',
+        initialPinSet: false,
+        needsSetup: true,
+        appVersion: APP_VERSION,
+        serverTimestamp: Date.now(),
+        serverTime: new Date().toISOString(),
       });
     }
 
-    // Prüfen, ob bereits aktive Veranstaltungsdaten auf dem System existieren
     const hasActiveData = await hasActiveEventData();
 
     if (hasActiveData && !config.initialPinSet) {
-      await prisma.eventConfig.update({
-        where: { id: 'default' },
-        data: { initialPinSet: true },
-      }).catch(() => {});
+      await prisma.eventConfig
+        .update({
+          where: { id: 'default' },
+          data: { initialPinSet: true },
+        })
+        .catch(() => {});
     }
 
     const isEffectivelyConfigured = Boolean(config.initialPinSet || hasActiveData);
     const needsSetup = !isEffectivelyConfigured;
 
-    // Dynamische Pfand-Erkennung aus allen aktiven Artikeln der aktuellen Speisekarte
     const depositProducts = await prisma.product.findMany({
       where: {
         status: { not: 'HIDDEN' },
         depositCents: { gt: 0 },
       },
-      select: {
-        depositCents: true,
-      },
+      select: { depositCents: true },
     });
 
     const distinctDepositCents = Array.from(
-      new Set(depositProducts.map((p) => p.depositCents).filter((c): c is number => typeof c === 'number' && c > 0))
+      new Set(
+        depositProducts
+          .map((p) => p.depositCents)
+          .filter((c): c is number => typeof c === 'number' && c > 0)
+      )
     ).sort((a, b) => a - b);
 
     const hasActiveDeposit = distinctDepositCents.length > 0;
@@ -96,7 +104,6 @@ export async function GET() {
       label: `${(c / 100).toFixed(2).replace('.', ',')} € Pfand`,
     }));
 
-    // Sicherer Payload OHNE PINs, ZVT-Passwörter oder Secrets
     const publicConfig = {
       id: config.id,
       name: config.name,
@@ -151,27 +158,19 @@ export async function GET() {
       cardVrPayEnabled: config.cardVrPayEnabled ?? false,
       cardSparkasseEnabled: config.cardSparkasseEnabled ?? false,
       cardZvtEnabled: config.cardZvtEnabled ?? false,
-      cardStripeEnabled: config.cardStripeEnabled ?? false,
-      cardZettleEnabled: config.cardZettleEnabled ?? false,
       sumupMerchantCode: config.sumupMerchantCode,
       sumupAppId: config.sumupAppId,
       vrPayTerminalId: config.vrPayTerminalId,
       sparkasseMerchantId: config.sparkasseMerchantId,
       zvtHost: config.zvtHost,
-      hasStripeConfig: Boolean(config.stripeSecretKey || config.stripePublishableKey),
       receiptPrinterId: config.receiptPrinterId,
       enableWaiterReceiptPrint: config.enableWaiterReceiptPrint ?? false,
       enablePosReceiptPrint: config.enablePosReceiptPrint ?? false,
-      tseProvider: config.tseProvider,
+      tseProvider: config.tseProvider || 'NONE',
       initialPinSet: isEffectivelyConfigured,
       needsSetup,
       isInternetOnline: (await checkInternetConnectivity()).online,
-      // N3.3: Versionskennung fuer den "Update verfuegbar"-Hinweis der Clients
       appVersion: APP_VERSION,
-      haRole: config.haRole || 'STANDALONE',
-      haPartnerUrl: config.haPartnerUrl || null,
-      haAutoFailover: Boolean(config.haAutoFailover),
-      haAutoFailback: config.haAutoFailback ?? true,
       serverTimestamp: Date.now(),
       serverTime: new Date().toISOString(),
     };
@@ -179,11 +178,11 @@ export async function GET() {
     return NextResponse.json(publicConfig, {
       headers: {
         'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-        'Pragma': 'no-cache',
-        'Expires': '0',
+        Pragma: 'no-cache',
+        Expires: '0',
       },
     });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Konfiguration konnte nicht geladen werden' }, { status: 500 });
   }
 }

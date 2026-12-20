@@ -1,34 +1,46 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   BarChart3,
   Download,
   Printer,
   RefreshCw,
-  Coins,
   TrendingUp,
   Clock,
   Zap,
   AlertTriangle,
   Sparkles,
   PieChart,
-  Users,
   CreditCard,
   Banknote,
-  HeartHandshake,
   CheckCircle2,
-  Trophy,
   Landmark,
-  PlusCircle,
   Lock,
   X,
   FileText,
+  Receipt,
+  Search,
+  RotateCcw,
+  Users,
+  ArrowUpRight,
 } from 'lucide-react';
 import { formatCents, formatCurrency } from '@/lib/utils';
+import { getPaymentLabel } from '@/lib/payment/methods';
 import { triggerHapticFeedback } from '@/lib/socket-client';
 import { useToast } from '@/components/ui/toast';
 import type { ReportSummary, PrinterDTO, ZBonPreview } from '@/types/domain';
+
+interface ArchivePaymentRow {
+  id: string;
+  invoiceNumber: string;
+  totalGrossCents: number;
+  paymentMethod: string;
+  waiterName?: string | null;
+  createdAt: string;
+  isRefund?: boolean;
+}
 
 export default function AdminReportsPage() {
   const { success, error, warning } = useToast();
@@ -36,7 +48,19 @@ export default function AdminReportsPage() {
   const [loading, setLoading] = useState(true);
   const [printers, setPrinters] = useState<PrinterDTO[]>([]);
   const [selectedPrinterId, setSelectedPrinterId] = useState('');
-  const [activeTab, setActiveTab] = useState<'FORECAST' | 'CHARTS' | 'WAITERS' | 'ITEMS'>('FORECAST');
+  const [activeTab, setActiveTab] = useState<'FORECAST' | 'CHARTS' | 'RECEIPTS' | 'ITEMS'>('FORECAST');
+
+  // Belege & Erstattungen State
+  const [archiveQuery, setArchiveQuery] = useState('');
+  const [archivePayments, setArchivePayments] = useState<ArchivePaymentRow[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [refundTarget, setRefundTarget] = useState<ArchivePaymentRow | null>(null);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundReasonInput, setRefundReasonInput] = useState('Fehlbuchung / Storno');
+  const [refundBusy, setRefundBusy] = useState(false);
+  const [reprintTarget, setReprintTarget] = useState<ArchivePaymentRow | null>(null);
+  const [reprintReasonInput, setReprintReasonInput] = useState('Kundenwunsch / Belegkopie');
+  const [reprintBusy, setReprintBusy] = useState(false);
 
   // Spec 6.7: X-Bon (Zwischenstand) und Z-Bon (echter Tagesabschluss)
   const [showCloseModal, setShowCloseModal] = useState(false);
@@ -105,9 +129,98 @@ export default function AdminReportsPage() {
     }
   };
 
+  const fetchArchive = async (q = archiveQuery) => {
+    setArchiveLoading(true);
+    try {
+      const res = await fetch(`/api/receipt/archive?q=${encodeURIComponent(q.trim())}&take=30`);
+      const j = await res.json();
+      if (res.ok && Array.isArray(j.payments)) {
+        setArchivePayments(j.payments);
+      }
+    } catch {
+      error('Belegarchiv konnte nicht geladen werden.');
+    } finally {
+      setArchiveLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchReports();
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab')?.toUpperCase();
+      if (tabParam === 'RECEIPTS' || tabParam === 'BELEGE') {
+        setActiveTab('RECEIPTS');
+        void fetchArchive('');
+      } else if (tabParam === 'CHARTS' || tabParam === 'ITEMS' || tabParam === 'FORECAST') {
+        setActiveTab(tabParam);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'RECEIPTS' && archivePayments.length === 0 && !archiveLoading) {
+      void fetchArchive(archiveQuery);
+    }
+  }, [activeTab]);
+
+  const handleConfirmRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget || !refundReasonInput.trim()) return;
+    setRefundBusy(true);
+    try {
+      const body: Record<string, unknown> = { reason: refundReasonInput.trim() };
+      if (refundAmountInput.trim()) {
+        const parsed = Number(refundAmountInput.replace(',', '.'));
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          error('Ungültiger Erstattungsbetrag.');
+          setRefundBusy(false);
+          return;
+        }
+        body.amount = parsed;
+      }
+      const res = await fetch(`/api/payments/${refundTarget.id}/refund`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'Erstattung fehlgeschlagen');
+      success(`Erstattung gebucht: ${j.refund?.invoiceNumber || 'OK'}`);
+      setRefundTarget(null);
+      setRefundAmountInput('');
+      void fetchArchive(archiveQuery);
+      void fetchReports();
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'Fehler bei Erstattung');
+    } finally {
+      setRefundBusy(false);
+    }
+  };
+
+  const handleConfirmReprint = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reprintTarget || !reprintReasonInput.trim()) return;
+    setReprintBusy(true);
+    try {
+      const res = await fetch('/api/receipt/archive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentId: reprintTarget.id,
+          reason: reprintReasonInput.trim(),
+          printerId: selectedPrinterId || undefined,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'Neudruck fehlgeschlagen');
+      success(`Beleg-Neudruck protokolliert: ${reprintTarget.invoiceNumber}`);
+      setReprintTarget(null);
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'Fehler beim Neudruck');
+    } finally {
+      setReprintBusy(false);
+    }
+  };
 
   /** Spec 6.7: X-Bon – Zwischenbericht ohne Kassenabschluss */
   const handlePrintXBon = async () => {
@@ -137,93 +250,6 @@ export default function AdminReportsPage() {
       error('Drucker nicht erreichbar.');
       setCloseResult('Drucker nicht erreichbar.');
     }
-  };
-
-  /** X-Bon für eine einzelne Bedienung drucken */
-  const handlePrintWaiterXBon = async (waiterName: string) => {
-    triggerHapticFeedback();
-    try {
-      const res = await fetch('/api/reports/x-bon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ waiterName, printerId: selectedPrinterId || undefined }),
-      });
-      const body = await res.json();
-      if (res.ok) {
-        success(`X-Bon Abrechnung für "${waiterName}" gedruckt!`);
-      } else {
-        error(`Druckfehler: ${body.error || 'Unbekannt'}`);
-      }
-    } catch {
-      error('Drucker nicht erreichbar.');
-    }
-  };
-
-  /** Druckansicht für Kellner-Abrechnung über Browser/Standarddrucker */
-  const handlePrintWaiterBrowser = (w: any) => {
-    triggerHapticFeedback();
-    const printWindow = window.open('', '_blank', 'width=420,height=620');
-    if (!printWindow) {
-      window.print();
-      return;
-    }
-    const gross = (w as any).totalGrossCents ? formatCents(w.totalGrossCents) : `${((w.totalGross || 0)).toFixed(2)} €`;
-    const cash = (w as any).cashGrossCents ? formatCents(w.cashGrossCents) : `${((w.cashGross || 0)).toFixed(2)} €`;
-    const card = (w as any).cardGrossCents ? formatCents(w.cardGrossCents) : `${((w.cardGross || 0)).toFixed(2)} €`;
-    const tips = (w as any).tipsCents ? formatCents(w.tipsCents) : `${((w.tips || 0)).toFixed(2)} €`;
-
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>Kellnerbericht - ${w.waiterName}</title>
-          <style>
-            body { font-family: monospace, sans-serif; padding: 20px; color: #000; font-size: 13px; }
-            h2 { text-align: center; margin: 4px 0; }
-            .line { border-top: 1px dashed #000; margin: 10px 0; }
-            .row { display: flex; justify-content: space-between; margin: 4px 0; }
-            .bold { font-weight: bold; }
-            .highlight { font-size: 16px; font-weight: bold; margin: 12px 0; }
-            .center { text-align: center; }
-          </style>
-        </head>
-        <body>
-          <h2>*** KELLNER-ABRECHNUNG ***</h2>
-          <div class="center">Bedienung: ${w.waiterName}</div>
-          <div class="center">Erstellt: ${new Date().toLocaleString('de-DE')}</div>
-          <div class="line"></div>
-          <div class="row highlight">
-            <span>BAR-SOLL:</span>
-            <span>${cash}</span>
-          </div>
-          <div class="line"></div>
-          <div class="row">
-            <span>Gesamtumsatz:</span>
-            <span class="bold">${gross}</span>
-          </div>
-          <div class="row">
-            <span>Kartenzahlung:</span>
-            <span>${card}</span>
-          </div>
-          <div class="row">
-            <span>Trinkgeld:</span>
-            <span>${tips}</span>
-          </div>
-          <div class="row">
-            <span>Belege / Bons:</span>
-            <span>${w.transactionCount || 0}</span>
-          </div>
-          <div class="line"></div>
-          <div class="center" style="font-size: 11px; margin-top: 15px;">
-            (Schichtbericht - OpenBon)
-          </div>
-          <script>
-            window.onload = function() { window.print(); };
-          </script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
   };
 
   /** Spec 6.7: Z-Bon-Dialog mit Vorschau der abzuschließenden Periode */
@@ -281,10 +307,6 @@ export default function AdminReportsPage() {
     ? Math.max(...data.topProducts.slice(0, 10).map((p) => p.quantity), 1)
     : 1;
 
-  const maxWaiterGross = data?.waiters
-    ? Math.max(...data.waiters.map((w) => (w as any).totalGrossCents ?? Math.round(((w as any).totalGross ?? 0) * 100)), 1)
-    : 1;
-
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-slate-950 text-white p-3 sm:p-6 max-w-7xl mx-auto w-full">
       {/* Header */}
@@ -294,14 +316,14 @@ export default function AdminReportsPage() {
             <BarChart3 className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-2xl font-black">Statistiken, Charts & Vorhersagen</h1>
+            <h1 className="text-xl sm:text-2xl font-black">Berichte, Z-Bon &amp; Belege</h1>
             <p className="text-xs text-slate-400">
-              Echtzeit-Umsätze, stündliche Lastspitzen, Kellner-Performance und KI-Bedarfsprognose
+              Umsätze, Tagesabschluss (X-/Z-Bon), Prognose, Belegarchiv &amp; Erstattungen
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {printers.length > 0 && (
             <select
               value={selectedPrinterId}
@@ -467,32 +489,44 @@ export default function AdminReportsPage() {
           )}
 
           {/* Sub Navigation Tabs */}
-          <div className="flex items-center gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 w-fit">
-            {([
-              { id: 'FORECAST', label: 'Prognose & Bedarf', icon: Sparkles },
-              { id: 'CHARTS', label: 'Umsatz & Zahlungsarten', icon: TrendingUp },
-              { id: 'WAITERS', label: 'Kellner-Performance & Z-Bon', icon: Trophy },
-              { id: 'ITEMS', label: 'Top-Seller Ranking', icon: BarChart3 },
-            ] as const).map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => {
-                    triggerHapticFeedback();
-                    setActiveTab(t.id);
-                  }}
-                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
-                    activeTab === t.id
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto no-scrollbar max-w-full">
+              {([
+                { id: 'FORECAST', label: 'Prognose & Bedarf', icon: Sparkles },
+                { id: 'CHARTS', label: 'Umsatz & Zahlung', icon: TrendingUp },
+                { id: 'RECEIPTS', label: 'Belege & Erstattungen', icon: Receipt },
+                { id: 'ITEMS', label: 'Top-Seller', icon: BarChart3 },
+              ] as const).map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHapticFeedback();
+                      setActiveTab(t.id);
+                    }}
+                    className={`min-h-[42px] flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition shrink-0 ${
+                      activeTab === t.id
+                        ? 'bg-blue-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <Link
+              href="/admin/settle?tab=stats"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-amber-300 flex items-center gap-1.5 transition shrink-0"
+            >
+              <Users className="w-4 h-4" />
+              <span>Bedienungs-Umsätze</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
           {/* TAB 1: Predictive Forecast */}
@@ -734,114 +768,184 @@ export default function AdminReportsPage() {
             </div>
           )}
 
-          {/* TAB 3: Waiter Performance & Leaderboard */}
-          {activeTab === 'WAITERS' && (
-            <div className="space-y-6">
-              {/* Waiter Leaderboard Ranking Cards */}
-              <div className="p-5 bg-slate-900 rounded-3xl border border-slate-800 shadow-xl">
-                <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
-                  <Trophy className="w-5 h-5 text-amber-400" />
-                  <span>Bedienungs-Rangliste & Performance der letzten Stunde</span>
-                </h3>
-
-                <div className="space-y-3">
-                  {data.waiters?.map((w) => {
-                    const _wg = ((w as any).totalGrossCents ?? Math.round(((w as any).totalGross ?? 0) * 100));
-                    const widthPercent = Math.round((_wg / maxWaiterGross) * 100);
-                    return (
-                      <div key={w.waiterName} className="p-4 bg-slate-950 rounded-2xl border border-slate-800">
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                          <div className="flex items-center gap-3">
-                            <span className={`w-7 h-7 rounded-xl flex items-center justify-center font-black text-xs ${
-                              w.rank === 1 ? 'bg-amber-500 text-black' : w.rank === 2 ? 'bg-slate-300 text-black' : w.rank === 3 ? 'bg-amber-700 text-white' : 'bg-slate-800 text-slate-400'
-                            }`}>
-                              #{w.rank}
-                            </span>
-                            <span className="font-bold text-white text-sm sm:text-base">{w.waiterName}</span>
-                          </div>
-
-                          <div className="flex items-center gap-4 text-xs font-semibold">
-                            <span className="text-blue-400 font-mono">
-                              Letzte 60 Min: <strong>{formatCents((w as any).salesLastHourCents ?? Math.round(((w as any).salesLastHour ?? 0) * 100))}</strong> ({w.ordersLastHour} Bons)
-                            </span>
-                            <span className="text-emerald-400 font-mono text-sm sm:text-base font-black">
-                              {formatCents((w as any).totalGrossCents ?? Math.round(((w as any).totalGross ?? 0) * 100))}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="h-2.5 w-full bg-slate-800 rounded-full overflow-hidden mb-2">
-                          <div
-                            className="h-full bg-gradient-to-r from-blue-500 to-emerald-400 rounded-full"
-                            style={{ width: `${Math.max(3, widthPercent)}%` }}
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 pt-1">
-                          <span>Bar: {formatCents((w as any).cashGrossCents ?? Math.round(((w as any).cashGross ?? 0) * 100))} • Karte: {formatCents((w as any).cardGrossCents ?? Math.round(((w as any).cardGross ?? 0) * 100))}</span>
-                          <span>Trinkgeld: +{formatCents((w as any).tipsCents ?? Math.round(((w as any).tips ?? 0) * 100))} • Belege: {w.transactionCount}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
+          {/* TAB 3: Belege & Erstattungen */}
+          {activeTab === 'RECEIPTS' && (
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <Receipt className="w-5 h-5 text-blue-400" />
+                    <span>Belegarchiv, Neudruck &amp; Bar-Erstattungen</span>
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Suche nach Rechnungsnummer oder E-Bon-Code und führe 1-Klick-Erstattungen oder Neudrucke durch.
+                  </p>
                 </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void fetchArchive(archiveQuery);
+                  }}
+                  className="flex gap-2 w-full sm:w-auto"
+                >
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={archiveQuery}
+                      onChange={(e) => setArchiveQuery(e.target.value)}
+                      placeholder="Rechnung / Code suchen..."
+                      className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 text-xs text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={archiveLoading}
+                    className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shrink-0"
+                  >
+                    {archiveLoading ? 'Lädt...' : 'Suchen'}
+                  </button>
+                </form>
               </div>
 
-              {/* Detail Table */}
-              <div className="p-5 bg-slate-900 rounded-3xl border border-slate-800 shadow-xl overflow-x-auto">
-                <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
-                  <Users className="w-5 h-5 text-blue-400" />
-                  <span>Detaillierte Kellner-Schichtabrechnung (Z-Bon)</span>
-                </h3>
+              {archiveLoading ? (
+                <div className="py-12 flex items-center justify-center text-slate-400 gap-2">
+                  <RefreshCw className="w-5 h-5 animate-spin" />
+                  <span className="text-xs font-bold">Lade Belege...</span>
+                </div>
+              ) : archivePayments.length === 0 ? (
+                <div className="py-12 text-center text-slate-500 text-xs">
+                  Keine Belege für diese Suche gefunden.
+                </div>
+              ) : (
+                <>
+                  {/* Mobile Cards (<md) */}
+                  <div className="md:hidden space-y-2.5">
+                    {archivePayments.map((p) => {
+                      const isCash = p.paymentMethod === 'CASH';
+                      const isRefund = p.paymentMethod === 'CASH_REFUND' || p.totalGrossCents < 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono font-black text-sm text-white truncate">
+                                {p.invoiceNumber}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {getPaymentLabel(p.paymentMethod)} · {new Date(p.createdAt).toLocaleString('de-DE')}
+                              </div>
+                            </div>
+                            <span
+                              className={`font-mono font-black text-base shrink-0 ${
+                                isRefund ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {formatCents(p.totalGrossCents ?? 0)}
+                            </span>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReprintTarget(p);
+                                setReprintReasonInput('Kundenwunsch / Belegkopie');
+                              }}
+                              className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-blue-400" />
+                              <span>Neudruck</span>
+                            </button>
+                            {isCash && !isRefund && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRefundTarget(p);
+                                  setRefundAmountInput((p.totalGrossCents / 100).toFixed(2).replace('.', ','));
+                                  setRefundReasonInput('Fehlbuchung / Storno');
+                                }}
+                                className="flex-1 min-h-[42px] px-3 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-800 text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Erstatten</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
 
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-400">
-                      <th className="pb-3 font-bold">Rang</th>
-                      <th className="pb-3 font-bold">Bedienung</th>
-                      <th className="pb-3 font-bold">Gesamtumsatz</th>
-                      <th className="pb-3 font-bold">Letzte Stunde</th>
-                      <th className="pb-3 font-bold">Barumsatz</th>
-                      <th className="pb-3 font-bold">Kartenzahlung</th>
-                      <th className="pb-3 font-bold">Trinkgeld</th>
-                      <th className="pb-3 font-bold">Belege</th>
-                      <th className="pb-3 font-bold text-right">Abrechnung</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {data.waiters?.map((w) => (
-                      <tr key={w.waiterName}>
-                        <td className="py-3 font-bold text-slate-400">#{w.rank}</td>
-                        <td className="py-3 font-bold text-white">{w.waiterName}</td>
-                        <td className="py-3 font-mono font-black text-emerald-400">{formatCents((w as any).totalGrossCents ?? Math.round(((w as any).totalGross ?? 0) * 100))}</td>
-                        <td className="py-3 font-mono text-blue-400">{formatCents((w as any).salesLastHourCents ?? Math.round(((w as any).salesLastHour ?? 0) * 100))} ({w.ordersLastHour} Bons)</td>
-                        <td className="py-3 font-mono text-slate-300">{formatCents((w as any).cashGrossCents ?? Math.round(((w as any).cashGross ?? 0) * 100))}</td>
-                        <td className="py-3 font-mono text-slate-300">{formatCents((w as any).cardGrossCents ?? Math.round(((w as any).cardGross ?? 0) * 100))}</td>
-                        <td className="py-3 font-mono text-amber-400">+{formatCents((w as any).tipsCents ?? Math.round(((w as any).tips ?? 0) * 100))}</td>
-                        <td className="py-3 font-mono text-slate-300">{w.transactionCount}</td>
-                        <td className="py-3 text-right space-x-1.5">
-                          <button
-                            onClick={() => handlePrintWaiterBrowser(w)}
-                            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 hover:border-blue-500 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition"
-                            title="Druckansicht (Standard-Drucker / A4 / PDF) öffnen"
-                          >
-                            <FileText className="w-3.5 h-3.5 text-blue-400" />
-                            <span>Druckansicht</span>
-                          </button>
-                          <button
-                            onClick={() => handlePrintWaiterXBon(w.waiterName)}
-                            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 hover:border-amber-500 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition"
-                            title="X-Bon Abrechnung auf Bondrucker drucken"
-                          >
-                            <Printer className="w-3.5 h-3.5 text-amber-400" />
-                            <span>X-Bon</span>
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  {/* Desktop Table (md+) */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400 text-xs uppercase">
+                          <th className="pb-3 font-bold">Beleg-Nr.</th>
+                          <th className="pb-3 font-bold">Zeitpunkt</th>
+                          <th className="pb-3 font-bold">Zahlungsart</th>
+                          <th className="pb-3 font-bold text-right">Betrag</th>
+                          <th className="pb-3 font-bold text-right">Aktionen</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {archivePayments.map((p) => {
+                          const isCash = p.paymentMethod === 'CASH';
+                          const isRefund = p.paymentMethod === 'CASH_REFUND' || p.totalGrossCents < 0;
+                          return (
+                            <tr key={p.id} className="hover:bg-slate-800/40">
+                              <td className="py-3 font-mono font-bold text-white">{p.invoiceNumber}</td>
+                              <td className="py-3 text-slate-400 text-xs">
+                                {new Date(p.createdAt).toLocaleString('de-DE')}
+                              </td>
+                              <td className="py-3 text-slate-300 text-xs font-semibold">
+                                {getPaymentLabel(p.paymentMethod)}
+                              </td>
+                              <td
+                                className={`py-3 text-right font-mono font-black ${
+                                  isRefund ? 'text-rose-400' : 'text-emerald-400'
+                                }`}
+                              >
+                                {formatCents(p.totalGrossCents ?? 0)}
+                              </td>
+                              <td className="py-3 text-right space-x-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReprintTarget(p);
+                                    setReprintReasonInput('Kundenwunsch / Belegkopie');
+                                  }}
+                                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>Neudruck</span>
+                                </button>
+                                {isCash && !isRefund && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRefundTarget(p);
+                                      setRefundAmountInput((p.totalGrossCents / 100).toFixed(2).replace('.', ','));
+                                      setRefundReasonInput('Fehlbuchung / Storno');
+                                    }}
+                                    className="px-3 py-1.5 bg-rose-950/70 hover:bg-rose-900/70 text-rose-300 border border-rose-800 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Erstatten</span>
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -878,6 +982,115 @@ export default function AdminReportsPage() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* 1-Klick Bar-Erstattung Modal */}
+      {refundTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-rose-800 rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 text-rose-400">
+                <RotateCcw className="w-5 h-5" />
+                <h3 className="font-black text-base text-white">Bar-Erstattung ({refundTarget.invoiceNumber})</h3>
+              </div>
+              <button type="button" onClick={() => setRefundTarget(null)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Ursprünglicher Belegbetrag:{' '}
+              <strong className="text-white font-mono">{formatCents(refundTarget.totalGrossCents)}</strong>. Erzeugt
+              eine Gegenbuchung (<code className="text-rose-300">CASH_REFUND</code>).
+            </p>
+            <form onSubmit={handleConfirmRefund} className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Erstattungsbetrag (€, leer = voller Betrag)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={refundAmountInput}
+                  onChange={(e) => setRefundAmountInput(e.target.value)}
+                  className="w-full min-h-[46px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 text-base font-mono font-bold text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">Grund (Pflichtfeld)</label>
+                <input
+                  type="text"
+                  required
+                  value={refundReasonInput}
+                  onChange={(e) => setRefundReasonInput(e.target.value)}
+                  className="w-full min-h-[46px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 text-sm text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRefundTarget(null)}
+                  className="min-h-[44px] px-4 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="submit"
+                  disabled={refundBusy || !refundReasonInput.trim()}
+                  className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black disabled:opacity-50"
+                >
+                  {refundBusy ? 'Erstatte...' : 'Jetzt erstatten'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Beleg-Neudruck Modal */}
+      {reprintTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 text-blue-400">
+                <Printer className="w-5 h-5" />
+                <h3 className="font-black text-base text-white">Beleg-Neudruck ({reprintTarget.invoiceNumber})</h3>
+              </div>
+              <button type="button" onClick={() => setReprintTarget(null)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmReprint} className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Grund für Neudruck (wird im Protokoll vermerkt)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reprintReasonInput}
+                  onChange={(e) => setReprintReasonInput(e.target.value)}
+                  className="w-full min-h-[46px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 text-sm text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReprintTarget(null)}
+                  className="min-h-[44px] px-4 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="submit"
+                  disabled={reprintBusy || !reprintReasonInput.trim()}
+                  className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black disabled:opacity-50"
+                >
+                  {reprintBusy ? 'Drucke...' : 'Beleg drucken'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

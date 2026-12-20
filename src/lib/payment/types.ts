@@ -2,8 +2,6 @@ export type PaymentProviderType =
   | 'SUMUP'
   | 'VR_PAYME'
   | 'SPARKASSE_SPOS'
-  | 'ZETTLE'
-  | 'STRIPE'
   | 'ZVT';
 
 export type PaymentStatus =
@@ -52,9 +50,6 @@ export interface ProviderConfiguration {
   vrPayApiKey?: string | null;
   vrPayTerminalId?: string | null;
   sparkasseMerchantId?: string | null;
-  stripeSecretKey?: string | null;
-  stripePublishableKey?: string | null;
-  stripeLocationId?: string | null;
   zvtHost?: string | null;
   zvtPort?: number;
   zvtPassword?: string;

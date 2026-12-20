@@ -55,7 +55,8 @@ export async function POST(req: Request) {
       await prisma.registerPeriod.deleteMany({});
       await prisma.paymentSession.deleteMany({});
       await prisma.fiscalExport.deleteMany({});
-      summary.push('Umsätze, Zahlungen & Kassenperioden gelöscht');
+      await prisma.waiterSettlement.deleteMany({});
+      summary.push('Umsätze, Zahlungen, Abrechnungen & Kassenperioden gelöscht');
     }
 
     // 3. Tische & Raumplan

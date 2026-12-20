@@ -2,19 +2,18 @@ import { NextResponse } from 'next/server';
 import { logSystemActionSafe } from '@/lib/action-logger';
 import prisma from '@/lib/db';
 import { APP_VERSION } from '@/lib/version';
-import { requireAdmin } from '@/lib/admin-guard';
 import { requireApiAuth } from '@/lib/api-guard';
-import {
-  sanitizeConfigInput,
-  hashPlaintextConfigPins,
-} from '@/lib/config-whitelist';
+import { sanitizeConfigInput, hashPlaintextConfigPins } from '@/lib/config-whitelist';
+import { sanitizeConfigForAdmin } from '@/lib/config-sanitize';
+
+function sanitizeFileSlug(name: string): string {
+  return (name || 'Veranstaltung').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'Veranstaltung';
+}
 
 export async function GET(req: Request) {
   const auth = await requireApiAuth(req, ['ADMIN']);
   if (!auth.ok) return auth.response;
 
-  const denied = await requireAdmin(req);
-  if (denied) return denied;
   try {
     const { searchParams } = new URL(req.url);
     const incConfig = searchParams.get('incConfig') !== '0';
@@ -23,7 +22,6 @@ export async function GET(req: Request) {
     const incTables = searchParams.get('incTables') !== '0';
     const incPrinters = searchParams.get('incPrinters') !== '0';
     const incStock = searchParams.get('incStock') !== '0';
-    // Umsatz gehört zur Standard-Sicherung (sonst Datenverlust per Design)
     const incOrders = searchParams.get('incOrders') !== '0';
     const incPayments = searchParams.get('incPayments') !== '0';
 
@@ -47,15 +45,16 @@ export async function GET(req: Request) {
     const printers = incPrinters ? await prisma.printer.findMany() : null;
     const printGroups = incPrinters ? await prisma.printGroup.findMany() : null;
     const stockItems = incStock ? await prisma.stockItem.findMany() : null;
+    const stockUnits = incStock ? await prisma.stockUnit.findMany({ include: { consumptions: true } }) : null;
     const orders = incOrders ? await prisma.order.findMany({ include: { items: true } }) : null;
     const payments = incPayments ? await prisma.payment.findMany({ include: { items: true } }) : null;
 
-    const { sessionSecret, haSyncSecret, stripeSecretKey, vrPayApiKey, zvtPassword, adminPin, posPin, kitchenPin, waiterPin, ...safeConfig } = (config as Record<string, unknown>) || {};
+    const safeConfig = config ? sanitizeConfigForAdmin(config as unknown as Record<string, unknown>) : null;
     const backupData = {
       system: 'OpenBon',
       version: APP_VERSION,
       exportedAt: new Date().toISOString(),
-      eventName: (config as { name?: string })?.name || 'Veranstaltung',
+      eventName: config?.name || 'Veranstaltung',
       scopes: {
         config: incConfig,
         products: incProducts,
@@ -73,11 +72,14 @@ export async function GET(req: Request) {
       printers,
       printGroups,
       stockItems,
+      stockUnits,
       orders,
       payments,
     };
 
-    const fileName = `OpenBon_Backup_${(((config as { name?: string })?.name) || 'Veranstaltung').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.json`;
+    const fileName = `OpenBon_Backup_${sanitizeFileSlug(config?.name || 'Veranstaltung')}_${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
 
     return new Response(JSON.stringify(backupData, null, 2), {
       headers: {
@@ -86,7 +88,10 @@ export async function GET(req: Request) {
       },
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 500 }
+    );
   }
 }
 
@@ -94,8 +99,6 @@ export async function POST(req: Request) {
   const auth = await requireApiAuth(req, ['ADMIN']);
   if (!auth.ok) return auth.response;
 
-  const denied = await requireAdmin(req);
-  if (denied) return denied;
   try {
     const body = await req.json();
     const backupData = body.data || body;
@@ -114,187 +117,301 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Ungültige OpenBon Backup-Datei' }, { status: 400 });
     }
 
-    // 1. Restore Config
-    // M5.3: Kein Mass-Assignment mehr - nur Whitelist-Felder, PINs gehasht,
-    // sessionSecret/haSyncSecret sind in der Whitelist gesperrt.
-    if (restoreOptions.config && backupData.config) {
-      const restoredConfig = hashPlaintextConfigPins(
-        sanitizeConfigInput(backupData.config as Record<string, unknown>)
-      );
-      await prisma.eventConfig.upsert({
-        where: { id: 'default' },
-        update: restoredConfig,
-        create: restoredConfig,
-      });
-    }
-
-    // 2. Restore Word Groups
-    if (restoreOptions.wordGroups && backupData.wordGroups) {
-      await prisma.customizationWordGroup.deleteMany({});
-      for (const wg of backupData.wordGroups) {
-        await prisma.customizationWordGroup.create({
-          data: {
-            id: wg.id,
-            name: wg.name,
-            words: typeof wg.words === 'string' ? wg.words : JSON.stringify(wg.words),
-            sortIndex: wg.sortIndex || 0,
-          },
-        });
-      }
-    }
-
-    // 3. Restore Printers & Groups
-    if (restoreOptions.printers && backupData.printers) {
-      for (const p of backupData.printers) {
-        await prisma.printer.upsert({
-          where: { id: p.id },
-          update: p,
-          create: p,
-        });
-      }
-    }
-
-    if (restoreOptions.printers && backupData.printGroups) {
-      for (const pg of backupData.printGroups) {
-        await prisma.printGroup.upsert({
-          where: { id: pg.id },
-          update: { name: pg.name, printerId: pg.printerId, maxItemsPerTicket: pg.maxItemsPerTicket, autoCut: pg.autoCut },
-          create: { id: pg.id, name: pg.name, printerId: pg.printerId, maxItemsPerTicket: pg.maxItemsPerTicket, autoCut: pg.autoCut },
-        });
-      }
-    }
-
-    // 4. Restore Categories & Products
-    if (restoreOptions.products && backupData.categories) {
-      for (const cat of backupData.categories) {
-        await prisma.productCategory.upsert({
-          where: { id: cat.id },
-          update: { name: cat.name, sortIndex: cat.sortIndex, color: cat.color, icon: cat.icon },
-          create: { id: cat.id, name: cat.name, sortIndex: cat.sortIndex, color: cat.color, icon: cat.icon },
-        });
-
-        if (cat.products) {
-          for (const prod of cat.products) {
-            await prisma.product.upsert({
-              where: { id: prod.id },
-              update: {
-                name: prod.name,
-                alternativeTicketName: prod.alternativeTicketName,
-                priceCents: prod.priceCents ?? Math.round((prod.price ?? 0) * 100),
-                depositCents: prod.depositCents ?? Math.round((prod.deposit ?? 0) * 100),
-                taxRate: prod.taxRate,
-                buttonColor: prod.buttonColor,
-                status: prod.status,
-                sortIndex: prod.sortIndex,
-                categoryId: cat.id,
-                printGroupId: prod.printGroupId,
-              },
-              create: {
-                id: prod.id,
-                name: prod.name,
-                alternativeTicketName: prod.alternativeTicketName,
-                priceCents: prod.priceCents ?? Math.round((prod.price ?? 0) * 100),
-                depositCents: prod.depositCents ?? Math.round((prod.deposit ?? 0) * 100),
-                taxRate: prod.taxRate,
-                buttonColor: prod.buttonColor,
-                status: prod.status,
-                sortIndex: prod.sortIndex,
-                categoryId: cat.id,
-                printGroupId: prod.printGroupId,
-              },
-            });
-          }
-        }
-      }
-    }
-
-    // 5. Restore Tables
-    if (restoreOptions.tables && backupData.tables) {
-      for (const t of backupData.tables) {
-        await prisma.diningTable.upsert({
-          where: { id: t.id },
-          update: { tableNumber: t.tableNumber, label: t.label, gridX: t.gridX, gridY: t.gridY, status: t.status },
-          create: { id: t.id, tableNumber: t.tableNumber, label: t.label, gridX: t.gridX, gridY: t.gridY, status: t.status },
-        });
-      }
-    }
-
-    // 6. Restore Orders (mit Positionen) & Payments (mit Positionen)
     let restoredOrders = 0;
     let restoredPayments = 0;
     let skippedPayments = 0;
-    if (restoreOptions.orders && backupData.orders) {
-      for (const ord of backupData.orders) {
-        const res = await prisma.order.upsert({
-          where: { id: ord.id },
-          update: { status: ord.status },
-          create: {
-            id: ord.id,
-            orderNumber: ord.orderNumber,
-            tableId: ord.tableId,
-            waiterName: ord.waiterName,
-            deviceId: ord.deviceId,
-            status: ord.status,
-            orderType: ord.orderType,
-            tokenNumber: ord.tokenNumber,
-            isTraining: ord.isTraining,
-            createdAt: new Date(ord.createdAt),
-            items: ord.items
-              ? {
-                  create: ord.items.map((i: Record<string, unknown>) => ({
-                    productId: String(i.productId || ''),
-                    productName: String(i.productName || ''),
-                    quantity: Number(i.quantity || 1),
-                    unitPriceCents: Number((i as { unitPriceCents?: unknown }).unitPriceCents ?? 0),
-                    depositCents: Number((i as { depositCents?: unknown }).depositCents ?? 0),
-                    taxRate: Number(i.taxRate ?? 19),
-                  })),
-                }
-              : undefined,
-          },
+
+    await prisma.$transaction(async (tx) => {
+      if (restoreOptions.config && backupData.config) {
+        const restoredConfig = hashPlaintextConfigPins(
+          sanitizeConfigInput(backupData.config as Record<string, unknown>),
+          { allowWeakInRestore: true }
+        );
+        await tx.eventConfig.upsert({
+          where: { id: 'default' },
+          update: restoredConfig,
+          create: { id: 'default', ...restoredConfig },
         });
-        void res;
-        restoredOrders++;
       }
-    }
-    if (restoreOptions.payments && backupData.payments) {
-      for (const pay of backupData.payments) {
-        try {
-          await prisma.payment.upsert({
-            where: { id: pay.id },
-            update: {},
+
+      if (restoreOptions.wordGroups && Array.isArray(backupData.wordGroups)) {
+        await tx.customizationWordGroup.deleteMany({});
+        for (const wg of backupData.wordGroups) {
+          await tx.customizationWordGroup.create({
+            data: {
+              id: String(wg.id),
+              name: String(wg.name || 'Gruppe'),
+              words: typeof wg.words === 'string' ? wg.words : JSON.stringify(wg.words || []),
+              sortIndex: Number(wg.sortIndex || 0),
+            },
+          });
+        }
+      }
+
+      // Drucker mit expliziter Feld-Whitelist (kein Mass-Assignment)
+      if (restoreOptions.printers && Array.isArray(backupData.printers)) {
+        for (const p of backupData.printers) {
+          const printerData = {
+            name: String(p.name || 'Drucker'),
+            ipAddress: String(p.ipAddress || '127.0.0.1'),
+            port: Number(p.port || 9100),
+            paperWidth: Number(p.paperWidth || 80),
+            characterSet: String(p.characterSet || 'CP858'),
+            isVirtual: Boolean(p.isVirtual),
+            isActive: p.isActive !== false,
+            hasCashDrawer: Boolean(p.hasCashDrawer),
+            connectionType: String(p.connectionType || 'NETWORK'),
+            relayStation: p.relayStation ? String(p.relayStation) : null,
+            rollLengthM: Number(p.rollLengthM || 80),
+            calibLineMm: Number(p.calibLineMm || 3.75),
+            calibFeedMm: Number(p.calibFeedMm || 15.0),
+          };
+          await tx.printer.upsert({
+            where: { id: String(p.id) },
+            update: printerData,
+            create: { id: String(p.id), ...printerData },
+          });
+        }
+      }
+
+      if (restoreOptions.printers && Array.isArray(backupData.printGroups)) {
+        for (const pg of backupData.printGroups) {
+          const pgData = {
+            name: String(pg.name || 'Druckgruppe'),
+            printerId: pg.printerId ? String(pg.printerId) : null,
+            fallbackPrinterId: pg.fallbackPrinterId ? String(pg.fallbackPrinterId) : null,
+            maxItemsPerTicket: Number(pg.maxItemsPerTicket || 0),
+            autoCut: pg.autoCut !== false,
+          };
+          await tx.printGroup.upsert({
+            where: { id: String(pg.id) },
+            update: pgData,
+            create: { id: String(pg.id), ...pgData },
+          });
+        }
+      }
+
+      if (restoreOptions.products && Array.isArray(backupData.categories)) {
+        for (const cat of backupData.categories) {
+          await tx.productCategory.upsert({
+            where: { id: String(cat.id) },
+            update: {
+              name: String(cat.name),
+              sortIndex: Number(cat.sortIndex || 0),
+              color: cat.color || '#3b82f6',
+              icon: cat.icon || 'Utensils',
+            },
             create: {
-              id: pay.id,
-              invoiceNumber: pay.invoiceNumber,
-              tableId: pay.tableId,
-              orderId: pay.orderId,
-              waiterName: pay.waiterName,
-              totalGrossCents: Number(pay.totalGrossCents ?? 0),
-              totalNetCents: Number(pay.totalNetCents ?? 0),
-              totalTaxCents: Number(pay.totalTaxCents ?? 0),
-              paymentMethod: pay.paymentMethod || 'CASH',
-              isTraining: Boolean(pay.isTraining),
-              createdAt: new Date(pay.createdAt),
-              items: pay.items
+              id: String(cat.id),
+              name: String(cat.name),
+              sortIndex: Number(cat.sortIndex || 0),
+              color: cat.color || '#3b82f6',
+              icon: cat.icon || 'Utensils',
+            },
+          });
+
+          if (Array.isArray(cat.products)) {
+            for (const prod of cat.products) {
+              const prodData = {
+                name: String(prod.name),
+                alternativeTicketName: prod.alternativeTicketName || null,
+                priceCents: Number(prod.priceCents ?? Math.round((prod.price ?? 0) * 100)),
+                depositCents: Number(prod.depositCents ?? Math.round((prod.deposit ?? 0) * 100)),
+                taxRate: Number(prod.taxRate ?? 19),
+                buttonColor: prod.buttonColor || '#3b82f6',
+                status: String(prod.status || 'ACTIVE'),
+                sortIndex: Number(prod.sortIndex || 0),
+                categoryId: String(cat.id),
+                printGroupId: prod.printGroupId ? String(prod.printGroupId) : null,
+                hasAgeRestriction: Boolean(prod.hasAgeRestriction),
+                minAge: prod.minAge ? Number(prod.minAge) : null,
+                allergens: typeof prod.allergens === 'string' ? prod.allergens : JSON.stringify(prod.allergens || []),
+                additives: typeof prod.additives === 'string' ? prod.additives : JSON.stringify(prod.additives || []),
+                trackStock: Boolean(prod.trackStock),
+                stockQuantity: Number(prod.stockQuantity ?? 0),
+              };
+              await tx.product.upsert({
+                where: { id: String(prod.id) },
+                update: prodData,
+                create: { id: String(prod.id), ...prodData },
+              });
+
+              if (Array.isArray(prod.variants)) {
+                for (const v of prod.variants) {
+                  const vData = {
+                    productId: String(prod.id),
+                    name: String(v.name),
+                    priceDeltaCents: Number(v.priceDeltaCents ?? Math.round((v.priceDelta ?? 0) * 100)),
+                    isSoldOut: Boolean(v.isSoldOut),
+                    sortIndex: Number(v.sortIndex || 0),
+                    alternativeTicketName: v.alternativeTicketName || null,
+                    color: v.color || null,
+                    depositCents: v.depositCents !== undefined && v.depositCents !== null ? Number(v.depositCents) : null,
+                    taxRate: v.taxRate !== undefined && v.taxRate !== null ? Number(v.taxRate) : null,
+                  };
+                  await tx.productVariant.upsert({
+                    where: { id: String(v.id) },
+                    update: vData,
+                    create: { id: String(v.id), ...vData },
+                  });
+                }
+              }
+
+              if (Array.isArray(prod.options)) {
+                for (const o of prod.options) {
+                  const oData = {
+                    productId: String(prod.id),
+                    name: String(o.name),
+                    priceDeltaCents: Number(o.priceDeltaCents ?? Math.round((o.priceDelta ?? 0) * 100)),
+                    sortIndex: Number(o.sortIndex || 0),
+                    defaultQuantity: Number(o.defaultQuantity || 0),
+                    maxQuantity: Number(o.maxQuantity || 1),
+                  };
+                  await tx.productOption.upsert({
+                    where: { id: String(o.id) },
+                    update: oData,
+                    create: { id: String(o.id), ...oData },
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (restoreOptions.stock && Array.isArray(backupData.stockItems)) {
+        for (const s of backupData.stockItems) {
+          await tx.stockItem
+            .upsert({
+              where: { productId: String(s.productId) },
+              update: {
+                initialQuantity: Number(s.initialQuantity ?? 0),
+                currentQuantity: Number(s.currentQuantity ?? 0),
+                alertThreshold: Number(s.alertThreshold ?? 10),
+                isAutoDeactivate: s.isAutoDeactivate !== false,
+              },
+              create: {
+                productId: String(s.productId),
+                initialQuantity: Number(s.initialQuantity ?? 0),
+                currentQuantity: Number(s.currentQuantity ?? 0),
+                alertThreshold: Number(s.alertThreshold ?? 10),
+                isAutoDeactivate: s.isAutoDeactivate !== false,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (restoreOptions.tables && Array.isArray(backupData.tables)) {
+        for (const t of backupData.tables) {
+          await tx.diningTable.upsert({
+            where: { id: String(t.id) },
+            update: {
+              tableNumber: Number(t.tableNumber),
+              label: String(t.label),
+              section: String(t.section || 'Hauptbereich'),
+              gridX: Number(t.gridX || 0),
+              gridY: Number(t.gridY || 0),
+              status: String(t.status || 'FREE'),
+            },
+            create: {
+              id: String(t.id),
+              tableNumber: Number(t.tableNumber),
+              label: String(t.label),
+              section: String(t.section || 'Hauptbereich'),
+              gridX: Number(t.gridX || 0),
+              gridY: Number(t.gridY || 0),
+              status: String(t.status || 'FREE'),
+            },
+          });
+        }
+      }
+
+      if (restoreOptions.orders && Array.isArray(backupData.orders)) {
+        for (const ord of backupData.orders) {
+          await tx.order.upsert({
+            where: { id: String(ord.id) },
+            update: { status: String(ord.status || 'OPEN') },
+            create: {
+              id: String(ord.id),
+              orderNumber: Number(ord.orderNumber || 1),
+              tableId: ord.tableId || null,
+              waiterName: String(ord.waiterName || 'Bedienung'),
+              deviceId: ord.deviceId || null,
+              status: String(ord.status || 'OPEN'),
+              orderType: String(ord.orderType || 'TABLE'),
+              tokenNumber: ord.tokenNumber ?? null,
+              isTraining: Boolean(ord.isTraining),
+              createdAt: new Date(ord.createdAt),
+              items: Array.isArray(ord.items)
                 ? {
-                    create: pay.items.map((i: Record<string, unknown>) => ({
+                    create: ord.items.map((i: Record<string, unknown>) => ({
+                      productId: String(i.productId || ''),
                       productName: String(i.productName || ''),
                       quantity: Number(i.quantity || 1),
-                      unitPriceCents: Number((i as { unitPriceCents?: unknown }).unitPriceCents ?? 0),
-                      depositCents: Number((i as { depositCents?: unknown }).depositCents ?? 0),
+                      unitPriceCents: Number(i.unitPriceCents ?? 0),
+                      depositCents: Number(i.depositCents ?? 0),
                       taxRate: Number(i.taxRate ?? 19),
+                      variantName: i.variantName ? String(i.variantName) : null,
+                      selectedOptions: i.selectedOptions ? String(i.selectedOptions) : null,
+                      customizationText: i.customizationText ? String(i.customizationText) : null,
                     })),
                   }
                 : undefined,
             },
           });
-          restoredPayments++;
-        } catch {
-          // Belegnummer bereits vergeben → überspringen statt Restore abbrechen
-          skippedPayments++;
+          restoredOrders++;
         }
       }
-    }
+
+      if (restoreOptions.payments && Array.isArray(backupData.payments)) {
+        for (const pay of backupData.payments) {
+          try {
+            await tx.payment.upsert({
+              where: { id: String(pay.id) },
+              update: {},
+              create: {
+                id: String(pay.id),
+                invoiceNumber: String(pay.invoiceNumber),
+                tableId: pay.tableId || null,
+                orderId: pay.orderId || null,
+                waiterName: String(pay.waiterName || 'Kasse'),
+                totalGrossCents: Number(pay.totalGrossCents ?? 0),
+                totalNetCents: Number(pay.totalNetCents ?? 0),
+                totalTaxCents: Number(pay.totalTaxCents ?? 0),
+                taxBase19Cents: Number(pay.taxBase19Cents ?? 0),
+                taxAmount19Cents: Number(pay.taxAmount19Cents ?? 0),
+                taxBase7Cents: Number(pay.taxBase7Cents ?? 0),
+                taxAmount7Cents: Number(pay.taxAmount7Cents ?? 0),
+                taxBase0Cents: Number(pay.taxBase0Cents ?? 0),
+                totalDepositCents: Number(pay.totalDepositCents ?? 0),
+                returnDepositCents: Number(pay.returnDepositCents ?? 0),
+                discountAmountCents: Number(pay.discountAmountCents ?? 0),
+                tipAmountCents: Number(pay.tipAmountCents ?? 0),
+                paymentMethod: String(pay.paymentMethod || 'CASH'),
+                isTraining: Boolean(pay.isTraining),
+                isRefund: Boolean(pay.isRefund),
+                createdAt: new Date(pay.createdAt),
+                items: Array.isArray(pay.items)
+                  ? {
+                      create: pay.items.map((i: Record<string, unknown>) => ({
+                        productName: String(i.productName || ''),
+                        quantity: Number(i.quantity || 1),
+                        unitPriceCents: Number(i.unitPriceCents ?? 0),
+                        depositCents: Number(i.depositCents ?? 0),
+                        taxRate: Number(i.taxRate ?? 19),
+                      })),
+                    }
+                  : undefined,
+              },
+            });
+            restoredPayments++;
+          } catch {
+            skippedPayments++;
+          }
+        }
+      }
+    });
 
     await logSystemActionSafe(() => ({
       action: 'BACKUP_CREATED',
@@ -305,12 +422,15 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      message: `Ausgewählte Backup-Bereiche erfolgreich wiederhergestellt! (Orders: ${restoredOrders}, Payments: ${restoredPayments}, übersprungen: ${skippedPayments})`,
+      message: `Ausgewählte Backup-Bereiche wiederhergestellt (Orders: ${restoredOrders}, Payments: ${restoredPayments}, übersprungen: ${skippedPayments}).`,
       restoredOrders,
       restoredPayments,
       skippedPayments,
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : String(error) },
+      { status: 500 }
+    );
   }
 }

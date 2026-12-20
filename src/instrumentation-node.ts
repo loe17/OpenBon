@@ -27,14 +27,6 @@ export async function registerNodeInstrumentation() {
     console.warn('[INSTRUMENTATION] Waiter-PIN-Migration fehlgeschlagen:', e);
   }
 
-  // M5.1 HA-Sync-Secret haerten (Einzelknoten automatisch, Dual via Pairing).
-  try {
-    const { ensureHaSecretHardened } = await import('@/lib/ha/ha-secret');
-    await ensureHaSecretHardened();
-  } catch (e) {
-    console.warn('[INSTRUMENTATION] HA-Secret-Haertung fehlgeschlagen:', e);
-  }
-
   try {
     const { startDiagnosticsCycle } = await import('@/lib/diagnostics');
     startDiagnosticsCycle();

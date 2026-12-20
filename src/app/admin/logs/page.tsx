@@ -107,25 +107,25 @@ export default function AdminLogsPage() {
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Top Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-6">
-          <div className="flex items-center gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
             <Link
               href="/admin/settings"
-              className="p-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-2xl text-slate-400 hover:text-white transition"
+              className="p-2.5 sm:p-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-2xl text-slate-400 hover:text-white transition shrink-0"
               title="Zurück zu den Einstellungen"
             >
               <ArrowLeft className="w-5 h-5" />
             </Link>
-            <div className="p-3 bg-gradient-to-br from-blue-600 to-indigo-700 text-white rounded-2xl shadow-lg">
-              <FileText className="w-7 h-7" />
+            <div className="p-2.5 sm:p-3 bg-gradient-to-br from-blue-600 to-indigo-700 text-white rounded-2xl shadow-lg shrink-0">
+              <FileText className="w-6 h-6 sm:w-7 sm:h-7" />
             </div>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-xl sm:text-3xl font-black tracking-tight text-white flex flex-wrap items-center gap-2 leading-tight">
                 <span>System- &amp; Revisionsprotokoll</span>
-                <span className="text-xs font-mono font-bold bg-blue-950 text-blue-400 border border-blue-800 px-2.5 py-0.5 rounded-full">
+                <span className="text-[11px] font-mono font-bold bg-blue-950 text-blue-400 border border-blue-800 px-2.5 py-0.5 rounded-full shrink-0">
                   Audit-Log
                 </span>
               </h1>
-              <p className="text-xs sm:text-sm text-slate-400">
+              <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
                 Lückenlose Dokumentation aller Bestellungen, Kassiervorgänge, Stornos und Schichten
               </p>
             </div>
@@ -231,21 +231,23 @@ export default function AdminLogsPage() {
               Keine Logeinträge für die gewählten Filter vorhanden.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider">
-                    <th className="pb-3 w-40">Zeitstempel</th>
-                    <th className="pb-3 w-32">Kategorie</th>
-                    <th className="pb-3 w-36">Aktion</th>
-                    <th className="pb-3 w-36">Akteur</th>
-                    <th className="pb-3">Details / Ereignis</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/50 font-sans">
-                  {logs.map((entry) => (
-                    <tr key={entry.id} className="hover:bg-slate-850/50 transition">
-                      <td className="py-3 font-mono text-slate-400 whitespace-nowrap">
+            <>
+              {/* Mobile Cards (<md) */}
+              <div className="md:hidden space-y-2.5">
+                {logs.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-lg border font-bold text-[10px] ${getBadgeColor(
+                          entry.category
+                        )}`}
+                      >
+                        {entry.category}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
                         {new Date(entry.createdAt).toLocaleString('de-DE', {
                           day: '2-digit',
                           month: '2-digit',
@@ -253,40 +255,78 @@ export default function AdminLogsPage() {
                           minute: '2-digit',
                           second: '2-digit',
                         })}
-                      </td>
-                      <td className="py-3">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-lg border font-bold text-[10px] ${getBadgeColor(
-                            entry.category
-                          )}`}
-                        >
-                          {entry.category}
-                        </span>
-                      </td>
-                      <td className="py-3 font-mono font-bold text-white">
-                        {entry.action}
-                      </td>
-                      <td className="py-3 font-bold text-slate-300">
-                        <span className="flex items-center gap-1">
-                          <User className="w-3 h-3 text-slate-500" />
-                          {entry.actor}
-                        </span>
-                      </td>
-                      <td className="py-3 text-slate-200">
-                        <div className="font-medium leading-relaxed">{entry.details}</div>
-                        {entry.metadata && (
-                          <div className="text-[10px] font-mono text-slate-500 truncate max-w-xl mt-0.5">
-                            {typeof entry.metadata === 'string'
-                              ? entry.metadata
-                              : JSON.stringify(entry.metadata)}
-                          </div>
-                        )}
-                      </td>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-white truncate">{entry.action}</span>
+                      <span className="text-slate-400 flex items-center gap-1 shrink-0">
+                        <User className="w-3 h-3" />
+                        {entry.actor}
+                      </span>
+                    </div>
+                    <div className="text-slate-200 leading-relaxed">{entry.details}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table (md+) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider">
+                      <th className="pb-3 w-40">Zeitstempel</th>
+                      <th className="pb-3 w-32">Kategorie</th>
+                      <th className="pb-3 w-36">Aktion</th>
+                      <th className="pb-3 w-36">Akteur</th>
+                      <th className="pb-3">Details / Ereignis</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/50 font-sans">
+                    {logs.map((entry) => (
+                      <tr key={entry.id} className="hover:bg-slate-850/50 transition">
+                        <td className="py-3 font-mono text-slate-400 whitespace-nowrap">
+                          {new Date(entry.createdAt).toLocaleString('de-DE', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </td>
+                        <td className="py-3">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-lg border font-bold text-[10px] ${getBadgeColor(
+                              entry.category
+                            )}`}
+                          >
+                            {entry.category}
+                          </span>
+                        </td>
+                        <td className="py-3 font-mono font-bold text-white">
+                          {entry.action}
+                        </td>
+                        <td className="py-3 font-bold text-slate-300">
+                          <span className="flex items-center gap-1">
+                            <User className="w-3 h-3 text-slate-500" />
+                            {entry.actor}
+                          </span>
+                        </td>
+                        <td className="py-3 text-slate-200">
+                          <div className="font-medium leading-relaxed">{entry.details}</div>
+                          {entry.metadata && (
+                            <div className="text-[10px] font-mono text-slate-500 truncate max-w-xl mt-0.5">
+                              {typeof entry.metadata === 'string'
+                                ? entry.metadata
+                                : JSON.stringify(entry.metadata)}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>

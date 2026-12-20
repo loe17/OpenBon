@@ -3,13 +3,11 @@ import { signFiscalBlock, verifyFiscalBlock } from './fiscal';
 import { computeTaxBreakdown, toEuro, type TaxableLine } from './pricing';
 import type { TaxSplit, WaiterShiftSummary } from '@/types/domain';
 
-// Re-Export, damit bestehende Importpfade weiterhin funktionieren
 export { signFiscalBlock, verifyFiscalBlock };
 
 /**
- * Spec 6.7: Kassenperiode. Der Z-Bon schließt die laufende Periode ab,
- * schreibt einen signierten Fiskalblock fort und setzt die Zähler zurück.
- * Harter Cent-Cut: alle Summen sind Int-Cent.
+ * Kassenperiode: Der Z-Bon schliesst die laufende Periode ab,
+ * schreibt einen signierten Abschlussblock fort und eroeffnet die naechste Periode.
  */
 export async function getOrCreateOpenPeriod() {
   const open = await prisma.registerPeriod.findFirst({
@@ -22,9 +20,18 @@ export async function getOrCreateOpenPeriod() {
     orderBy: { periodNumber: 'desc' },
   });
 
-  return prisma.registerPeriod.create({
-    data: { periodNumber: (last?.periodNumber ?? 0) + 1 },
-  });
+  try {
+    return await prisma.registerPeriod.create({
+      data: { periodNumber: (last?.periodNumber ?? 0) + 1 },
+    });
+  } catch {
+    const existing = await prisma.registerPeriod.findFirst({
+      where: { status: 'OPEN' },
+      orderBy: { openedAt: 'desc' },
+    });
+    if (existing) return existing;
+    throw new Error('Kassenperiode konnte nicht angelegt werden.');
+  }
 }
 
 export interface PeriodTotals {
@@ -36,6 +43,7 @@ export interface PeriodTotals {
   taxBase0Cents: number;
   totalCashCents: number;
   totalCardCents: number;
+  totalTokenCents: number;
   cardSumUpCents: number;
   cardVrPayCents: number;
   cardSparkasseCents: number;
@@ -50,63 +58,43 @@ export interface PeriodTotals {
   transactionCount: number;
   cashInCents: number;
   cashOutCents: number;
-  /** Bar-Soll in Cent = Bareinnahmen + Einlagen - Entnahmen - ausgezahlter Rückpfand */
+  /** Bar-Soll in Cent = Bareinnahmen (inkl. Erstattungen/saldiertem Pfand) + Einlagen - Entnahmen - reine Pfand-Barauszahlungen */
   cashExpectedCents: number;
   waiters: WaiterShiftSummary[];
   /** @deprecated Anzeige-Euro, abgeleitet aus *Cents */
   totalGross?: number;
-  /** @deprecated Anzeige-Euro */
   totalNet?: number;
-  /** @deprecated Anzeige-Euro */
   taxAmount19?: number;
-  /** @deprecated Anzeige-Euro */
   taxAmount7?: number;
-  /** @deprecated Anzeige-Euro */
   taxBase0?: number;
-  /** @deprecated Anzeige-Euro */
   totalCash?: number;
-  /** @deprecated Anzeige-Euro */
   totalCard?: number;
-  /** @deprecated Anzeige-Euro */
+  totalToken?: number;
   cardSumUp?: number;
-  /** @deprecated Anzeige-Euro */
   cardVrPay?: number;
-  /** @deprecated Anzeige-Euro */
   cardSparkasse?: number;
-  /** @deprecated Anzeige-Euro */
   cardTerminal?: number;
-  /** @deprecated Anzeige-Euro */
   totalStaff?: number;
-  /** @deprecated Anzeige-Euro */
   totalVoidUnpaid?: number;
-  /** @deprecated Anzeige-Euro */
   totalSurcharges?: number;
-  /** @deprecated Anzeige-Euro */
   totalDiscounts?: number;
-  /** @deprecated Anzeige-Euro */
   totalTips?: number;
-  /** @deprecated Anzeige-Euro */
   totalDepositCharged?: number;
-  /** @deprecated Anzeige-Euro */
   totalDepositReturned?: number;
-  /** @deprecated Anzeige-Euro */
   cashIn?: number;
-  /** @deprecated Anzeige-Euro */
   cashOut?: number;
-  /** @deprecated Anzeige-Euro */
   cashExpected?: number;
 }
 
 interface PeriodFilter {
   periodId?: string | null;
   waiterName?: string | null;
-  /** true = auch Zahlungen ohne Periodenzuordnung berücksichtigen (Altbestand) */
   includeUnassigned?: boolean;
 }
 
 /**
- * Aggregiert alle Kennzahlen einer Kassenperiode – Grundlage für X-Bon und Z-Bon.
- * Reine Int-Cent-Arithmetik, kein round2 in der Logik.
+ * Aggregiert alle Kennzahlen einer Kassenperiode – Grundlage fuer X-Bon und Z-Bon.
+ * Reine Int-Cent-Arithmetik ohne doppelten Rueckpfand-Abzug.
  */
 export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<PeriodTotals> {
   const paymentWhere: Record<string, unknown> = {
@@ -115,10 +103,7 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
   };
   if (filter.periodId) {
     if (filter.includeUnassigned) {
-      paymentWhere.OR = [
-        { periodId: filter.periodId },
-        { periodId: null },
-      ];
+      paymentWhere.OR = [{ periodId: filter.periodId }, { periodId: null }];
     } else {
       paymentWhere.periodId = filter.periodId;
     }
@@ -142,7 +127,14 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
   let totalGrossCents = 0;
+  let totalNetCents = 0;
+  let taxBase19Cents = 0;
+  let taxAmount19Cents = 0;
+  let taxBase7Cents = 0;
+  let taxAmount7Cents = 0;
+  let taxBase0Cents = 0;
   let totalCashCents = 0;
+  let totalTokenCents = 0;
   let cardSumUpCents = 0;
   let cardVrPayCents = 0;
   let cardSparkasseCents = 0;
@@ -154,13 +146,14 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
   let totalTipsCents = 0;
   let totalDepositChargedCents = 0;
   let totalDepositReturnedCents = 0;
+  let pureDepositPayoutCents = 0;
 
-  const taxLines: TaxableLine[] = [];
   const waiterMap = new Map<string, WaiterShiftSummary>();
 
   for (const payment of payments) {
     const method = payment.paymentMethod;
-    const isRevenue = !method.startsWith('NON_PAID') && method !== 'VOID_UNPAID';
+    const isRevenue =
+      !method.startsWith('NON_PAID') && method !== 'VOID_UNPAID' && method !== 'DISCOUNT';
 
     if (isRevenue) {
       totalGrossCents += payment.totalGrossCents;
@@ -170,18 +163,63 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
       totalDepositChargedCents += payment.totalDepositCents;
       totalDepositReturnedCents += payment.returnDepositCents;
 
-      for (const item of payment.items) {
-        taxLines.push({
+      // Steuer direkt aus den am Beleg gespeicherten Cent-Spalten summieren
+      // (beruecksichtigt Rabatte, Aufschlaege, Erstattungen und Betragssplits).
+      const hasStoredSplits =
+        payment.taxBase19Cents !== 0 ||
+        payment.taxAmount19Cents !== 0 ||
+        payment.taxBase7Cents !== 0 ||
+        payment.taxAmount7Cents !== 0 ||
+        payment.taxBase0Cents !== 0 ||
+        payment.totalNetCents !== 0;
+
+      if (hasStoredSplits) {
+        totalNetCents += payment.totalNetCents;
+        taxBase19Cents += payment.taxBase19Cents;
+        taxAmount19Cents += payment.taxAmount19Cents;
+        taxBase7Cents += payment.taxBase7Cents;
+        taxAmount7Cents += payment.taxAmount7Cents;
+        taxBase0Cents += payment.taxBase0Cents;
+      } else if (payment.items.length > 0) {
+        const lines: TaxableLine[] = payment.items.map((item) => ({
           unitPriceCents: item.unitPriceCents,
           depositCents: item.depositCents,
           quantity: item.quantity,
           taxRate: item.taxRate,
-        });
+        }));
+        const b = computeTaxBreakdown(lines);
+        totalNetCents += b.netCents;
+        const s19 = b.splits.find((s) => s.rate === 19);
+        const s7 = b.splits.find((s) => s.rate === 7);
+        const s0 = b.splits.find((s) => s.rate === 0);
+        taxBase19Cents += s19?.baseCents ?? 0;
+        taxAmount19Cents += s19?.taxCents ?? 0;
+        taxBase7Cents += s7?.baseCents ?? 0;
+        taxAmount7Cents += s7?.taxCents ?? 0;
+        taxBase0Cents += s0?.baseCents ?? 0;
+      }
+
+      // Nur wenn Rueckpfand den Warenwert uebersteigt (reine Leergut-Barauszahlung,
+      // bei der totalGrossCents auf 0 gekappt wurde), fliesst zusaetzlich Bargeld ab.
+      if (payment.returnDepositCents > 0 && method === 'CASH' && payment.totalGrossCents === 0) {
+        const itemsGrossBeforeReturn = payment.items.reduce(
+          (sum, it) => sum + (it.unitPriceCents + it.depositCents) * it.quantity,
+          0
+        );
+        const netAfterDiscounts = Math.max(
+          0,
+          itemsGrossBeforeReturn - payment.discountAmountCents + payment.surchargeAmountCents
+        );
+        if (payment.returnDepositCents > netAfterDiscounts) {
+          pureDepositPayoutCents += payment.returnDepositCents - netAfterDiscounts;
+        }
       }
     }
 
     switch (method) {
       case 'CASH':
+      case 'CASH_REFUND':
+        // CASH_REFUND hat negatives totalGrossCents -> reduziert Bar-Soll exakt
         totalCashCents += payment.totalGrossCents;
         break;
       case 'CARD_SUMUP':
@@ -196,11 +234,18 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
       case 'CARD_TERMINAL':
         cardTerminalCents += payment.totalGrossCents;
         break;
+      case 'TOKEN':
+        totalTokenCents += payment.totalGrossCents;
+        break;
       case 'VOID_UNPAID':
         totalVoidUnpaidCents += payment.totalGrossCents;
         break;
       default:
-        if (method.startsWith('NON_PAID')) totalStaffCents += payment.totalGrossCents;
+        if (method.startsWith('CARD')) {
+          cardTerminalCents += payment.totalGrossCents;
+        } else if (method.startsWith('NON_PAID') || method === 'DISCOUNT') {
+          totalStaffCents += payment.totalGrossCents;
+        }
         break;
     }
 
@@ -228,13 +273,45 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
         w.ordersLastHour++;
         w.salesLastHourCents += payment.totalGrossCents;
       }
-      if (method === 'CASH') w.cashGrossCents += payment.totalGrossCents;
+      if (method === 'CASH' || method === 'CASH_REFUND') w.cashGrossCents += payment.totalGrossCents;
       else if (method.startsWith('CARD')) w.cardGrossCents += payment.totalGrossCents;
     }
   }
 
-  const breakdown = computeTaxBreakdown(taxLines);
-  const findRate = (rate: number) => breakdown.splits.find((s) => s.rate === rate);
+  const taxSplits: TaxSplit[] = [];
+  if (taxBase0Cents !== 0) {
+    taxSplits.push({
+      rate: 0,
+      baseCents: taxBase0Cents,
+      taxCents: 0,
+      grossCents: taxBase0Cents,
+      base: toEuro(taxBase0Cents),
+      tax: 0,
+      gross: toEuro(taxBase0Cents),
+    });
+  }
+  if (taxBase7Cents !== 0 || taxAmount7Cents !== 0) {
+    taxSplits.push({
+      rate: 7,
+      baseCents: taxBase7Cents,
+      taxCents: taxAmount7Cents,
+      grossCents: taxBase7Cents + taxAmount7Cents,
+      base: toEuro(taxBase7Cents),
+      tax: toEuro(taxAmount7Cents),
+      gross: toEuro(taxBase7Cents + taxAmount7Cents),
+    });
+  }
+  if (taxBase19Cents !== 0 || taxAmount19Cents !== 0) {
+    taxSplits.push({
+      rate: 19,
+      baseCents: taxBase19Cents,
+      taxCents: taxAmount19Cents,
+      grossCents: taxBase19Cents + taxAmount19Cents,
+      base: toEuro(taxBase19Cents),
+      tax: toEuro(taxAmount19Cents),
+      gross: toEuro(taxBase19Cents + taxAmount19Cents),
+    });
+  }
 
   const cashInCents = movements
     .filter((m) => m.type === 'CASH_IN')
@@ -258,21 +335,19 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
     .sort((a, b) => b.totalGrossCents - a.totalGrossCents)
     .map((w, idx) => ({ ...w, rank: idx + 1 }));
 
-  const totalNetCents = breakdown.netCents;
-  const taxAmount19Cents = findRate(19)?.taxCents ?? 0;
-  const taxAmount7Cents = findRate(7)?.taxCents ?? 0;
-  const taxBase0Cents = findRate(0)?.baseCents ?? 0;
-  const cashExpectedCents = totalCashCents + cashInCents - cashOutCents - totalDepositReturnedCents;
+  // Kein doppelter Rueckpfand-Abzug mehr!
+  const cashExpectedCents = totalCashCents + cashInCents - cashOutCents - pureDepositPayoutCents;
 
   return {
     totalGrossCents,
     totalNetCents,
-    taxSplits: breakdown.splits,
+    taxSplits,
     taxAmount19Cents,
     taxAmount7Cents,
     taxBase0Cents,
     totalCashCents,
     totalCardCents,
+    totalTokenCents,
     cardSumUpCents,
     cardVrPayCents,
     cardSparkasseCents,
@@ -285,7 +360,7 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
     totalDepositChargedCents,
     totalDepositReturnedCents,
     transactionCount: payments.filter(
-      (p) => !p.paymentMethod.startsWith('NON_PAID') && p.paymentMethod !== 'VOID_UNPAID'
+      (p) => !p.paymentMethod.startsWith('NON_PAID') && p.paymentMethod !== 'VOID_UNPAID' && p.paymentMethod !== 'DISCOUNT'
     ).length,
     cashInCents,
     cashOutCents,
@@ -298,6 +373,7 @@ export async function computePeriodTotals(filter: PeriodFilter = {}): Promise<Pe
     taxBase0: toEuro(taxBase0Cents),
     totalCash: toEuro(totalCashCents),
     totalCard: toEuro(totalCardCents),
+    totalToken: toEuro(totalTokenCents),
     cardSumUp: toEuro(cardSumUpCents),
     cardVrPay: toEuro(cardVrPayCents),
     cardSparkasse: toEuro(cardSparkasseCents),

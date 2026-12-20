@@ -31,42 +31,71 @@ export async function GET(req: NextRequest) {
         status: 'CLOSED',
       },
       include: {
-        payments: true,
-        cashMovements: true,
+        payments: { where: { isTraining: false, isCancelled: false } },
+        cashMovements: { where: { isTraining: false } },
       },
       orderBy: { periodNumber: 'asc' },
     });
 
     const bookingLines: DatevBookingLine[] = [];
 
+    const accounts = resolveDatevAccounts({
+      consultantNumber: config?.datevConsultantNumber,
+      clientNumber: config?.datevClientNumber,
+      cashAccount: config?.datevCashAccount,
+    });
+
     for (const p of periods) {
-      // 1. Umsatzerlöse 19% USt (Cent, harter Cut)
-      if (p.taxAmount19Cents > 0 || p.totalGrossCents > 0) {
-        const gross19Cents = p.taxAmount19Cents > 0 ? Math.round(p.totalGrossCents - (p.taxAmount7Cents ? (p.taxAmount7Cents / 7) * 107 : 0)) : p.totalGrossCents;
-        if (gross19Cents > 0) {
-          bookingLines.push({
-            amountCents: gross19Cents,
-            isDebit: true,
-            account: config?.datevCashAccount || '1000',
-            contraAccount: '8400', // Erlöse 19% USt
-            bookingDate: p.closedAt || p.openedAt,
-            documentNumber: `Z-${p.periodNumber.toString().padStart(4, '0')}`,
-            text: `Tagesumsatz 19% Z-Bon #${p.periodNumber}`,
-          });
-        }
+      const gross7Cents =
+        p.taxAmount7Cents > 0 ? Math.round((p.taxAmount7Cents / 7) * 107) : 0;
+      const gross0Cents = Math.max(0, p.taxBase0Cents || 0);
+      const gross19Cents =
+        p.taxAmount19Cents > 0
+          ? Math.max(0, p.totalGrossCents - gross7Cents - gross0Cents)
+          : 0;
+
+      // 1. Umsatzerlöse 19% USt (Konto 8400)
+      if (gross19Cents > 0) {
+        bookingLines.push({
+          amountCents: gross19Cents,
+          isDebit: true,
+          account: accounts.cashAccount,
+          contraAccount: accounts.revenueAccount19,
+          bookingDate: p.closedAt || p.openedAt,
+          documentNumber: `Z-${p.periodNumber.toString().padStart(4, '0')}`,
+          text: `Tagesumsatz 19% Z-Bon #${p.periodNumber}`,
+        });
       }
 
-      // 2. Umsatzerlöse 7% USt
-      if (p.taxAmount7Cents > 0) {
-        const gross7Cents = Math.round((p.taxAmount7Cents / 7) * 107);
+      // 2. Umsatzerlöse 7% USt (Konto 8300)
+      if (gross7Cents > 0) {
         bookingLines.push({
           amountCents: gross7Cents,
           isDebit: true,
-          account: config?.datevCashAccount || '1000',
-          contraAccount: '8300', // Erlöse 7% USt
+          account: accounts.cashAccount,
+          contraAccount: accounts.revenueAccount7,
           bookingDate: p.closedAt || p.openedAt,
           documentNumber: `Z-${p.periodNumber.toString().padStart(4, '0')}`,
           text: `Tagesumsatz 7% Z-Bon #${p.periodNumber}`,
+        });
+      }
+
+      // 2b. Steuerfreie Umsätze / Pfand 0% (Konto 8200, NICHT auf 8400!)
+      const remaining0Cents =
+        gross0Cents > 0
+          ? gross0Cents
+          : p.taxAmount19Cents === 0 && p.taxAmount7Cents === 0 && p.totalGrossCents > 0
+          ? p.totalGrossCents
+          : 0;
+      if (remaining0Cents > 0) {
+        bookingLines.push({
+          amountCents: remaining0Cents,
+          isDebit: true,
+          account: accounts.cashAccount,
+          contraAccount: accounts.revenueAccount0,
+          bookingDate: p.closedAt || p.openedAt,
+          documentNumber: `Z-${p.periodNumber.toString().padStart(4, '0')}`,
+          text: `Umsatz 0% / Pfand Z-Bon #${p.periodNumber}`,
         });
       }
 
@@ -75,22 +104,23 @@ export async function GET(req: NextRequest) {
         bookingLines.push({
           amountCents: p.totalCardCents,
           isDebit: true,
-          account: '1360', // Geldtransit / Kartenzahlungen
-          contraAccount: config?.datevCashAccount || '1000',
+          account: accounts.transitAccount,
+          contraAccount: accounts.cashAccount,
           bookingDate: p.closedAt || p.openedAt,
           documentNumber: `Z-${p.periodNumber.toString().padStart(4, '0')}`,
           text: `Karteneinnahmen Z-Bon #${p.periodNumber}`,
         });
       }
 
-      // 4. Kassenbewegungen (Wechselgeld-Einlagen und Tresorentnahmen)
+      // 4. Kassenbewegungen (nur Echtbetrieb, isTraining=false)
       for (const cm of p.cashMovements) {
+        if (cm.isTraining) continue;
         if (cm.type === 'CASH_IN') {
           bookingLines.push({
             amountCents: cm.amountCents,
             isDebit: true,
-            account: config?.datevCashAccount || '1000',
-            contraAccount: '1360', // Einlage aus Geldtransit / Tresor
+            account: accounts.cashAccount,
+            contraAccount: accounts.transitAccount,
             bookingDate: cm.createdAt,
             documentNumber: `EIN-${cm.id.substring(0, 6)}`,
             text: `Einlage: ${cm.reason}`,
@@ -99,8 +129,8 @@ export async function GET(req: NextRequest) {
           bookingLines.push({
             amountCents: cm.amountCents,
             isDebit: false,
-            account: config?.datevCashAccount || '1000',
-            contraAccount: '1360', // Entnahme an Tresor
+            account: accounts.cashAccount,
+            contraAccount: accounts.transitAccount,
             bookingDate: cm.createdAt,
             documentNumber: `ENT-${cm.id.substring(0, 6)}`,
             text: `Entnahme: ${cm.reason}`,
@@ -109,24 +139,24 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const accounts = resolveDatevAccounts({
-      consultantNumber: config?.datevConsultantNumber,
-      clientNumber: config?.datevClientNumber,
-      cashAccount: config?.datevCashAccount,
-    });
     const csvContent = generateDatevCsv(bookingLines, {
       consultantNumber: config?.datevConsultantNumber,
       clientNumber: config?.datevClientNumber,
       cashAccount: accounts.cashAccount,
+      periodStart: startDate,
+      periodEnd: endDate,
     });
+
+    const iconv = (await import('iconv-lite')).default;
+    const csvCp1252 = iconv.encode(csvContent, 'win1252');
 
     const dateStr = startDate.toISOString().split('T')[0];
     if (new URL(req.url).searchParams.get('format') === 'csv') {
       const filename = `DATEV_Kassenbuch_${dateStr}.csv`;
-      return new NextResponse(csvContent, {
+      return new NextResponse(new Uint8Array(csvCp1252), {
         status: 200,
         headers: {
-          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Type': 'text/csv; charset=windows-1252',
           'Content-Disposition': `attachment; filename="${filename}"`,
         },
       });
@@ -136,7 +166,7 @@ export async function GET(req: NextRequest) {
     const JSZip = (await import('jszip')).default;
     const zip = new JSZip();
     const csvName = `DATEV_Kassenbuch_${dateStr}.csv`;
-    zip.file(csvName, csvContent);
+    zip.file(csvName, csvCp1252);
     const pdfNames: string[] = [];
     for (const p of periods.slice(0, 50)) {
       const pdf = await buildZBonPdf({

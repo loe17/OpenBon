@@ -44,7 +44,7 @@ import { VOID_REASONS, type OrderDTO } from '@/types/domain';
 import { playConfirm, playVoidAlert, playOrderReadyChime } from '@/lib/audio-feedback';
 import { triggerHapticFeedback, isAudioMuted, setAudioMuted } from '@/lib/socket-client';
 import { WaiterOrderHistoryModal } from '@/components/waiter/waiter-order-history-modal';
-
+import { useToast } from '@/components/ui/toast';
 import StationGate from '@/components/auth/station-gate';
 interface TableData {
   id: string;
@@ -76,6 +76,7 @@ interface RepeatLine {
 function WaiterTablesContent() {
   const router = useRouter();
   const { socket } = useSocket();
+  const globalToast = useToast();
   const [tables, setTables] = useState<TableData[]>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -105,7 +106,7 @@ function WaiterTablesContent() {
   const [voidMarkUnpaid, setVoidMarkUnpaid] = useState(false);
   const [tableOrders, setTableOrders] = useState<OrderDTO[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [transferSearch, setTransferSearch] = useState('');
 
   const [config, setConfig] = useState<any>(null);
   const [now, setNow] = useState(Date.now());
@@ -123,11 +124,6 @@ function WaiterTablesContent() {
         const data = await res.json();
         if (data && !data.error) {
           setConfig(data);
-          if (data.haPartnerUrl) {
-            try {
-              localStorage.setItem('openbon_ha_partner_url', String(data.haPartnerUrl));
-            } catch {}
-          }
           return data;
         }
       }
@@ -386,6 +382,12 @@ function WaiterTablesContent() {
 
   const handlePrintBrowserXBon = () => {
     if (!xBonData) return;
+    const esc = (s: unknown) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     const printWindow = window.open('', '_blank', 'width=400,height=600');
     if (!printWindow) {
       window.print();
@@ -395,7 +397,7 @@ function WaiterTablesContent() {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>X-Bon - ${waiterName}</title>
+          <title>X-Bon - ${esc(waiterName)}</title>
           <style>
             body { font-family: monospace, sans-serif; padding: 20px; color: #000; font-size: 13px; }
             h2, h3 { text-align: center; margin: 4px 0; }
@@ -408,8 +410,8 @@ function WaiterTablesContent() {
         </head>
         <body>
           <h2>*** X-BON / ZWISCHENSTAND ***</h2>
-          <div class="center">Bedienung: ${waiterName}</div>
-          <div class="center">Periode: #${xBonData.periodNumber || 1} | ${new Date().toLocaleString('de-DE')}</div>
+          <div class="center">Bedienung: ${esc(waiterName)}</div>
+          <div class="center">Periode: #${esc(xBonData.periodNumber || 1)} | ${esc(new Date().toLocaleString('de-DE'))}</div>
           <div class="line"></div>
           <div class="row highlight">
             <span>BARGELD-SOLL:</span>
@@ -449,14 +451,13 @@ function WaiterTablesContent() {
     printWindow.document.close();
   };
 
-  const openTableFromNumber = async (rawInput: string) => {
+  const openTableFromNumber = async (rawInput: string, targetAction: 'order' | 'payment' = 'order') => {
     const raw = rawInput.trim();
     if (!raw) return;
 
     triggerHapticFeedback();
     const num = parseInt(raw, 10);
 
-    // 1. Suche nach existierendem Tisch
     const target = tables.find(
       (t) =>
         t.tableNumber === num ||
@@ -465,12 +466,17 @@ function WaiterTablesContent() {
     );
 
     if (target) {
+      if (targetAction === 'payment' && target.openItemCount === 0) {
+        showToast('err', `${target.label} hat aktuell keine offenen Posten zum Kassieren.`);
+        return;
+      }
       setShowTableKeypadModal(false);
-      router.push(`/waiter/order?tableId=${target.id}&waiterName=${encodeURIComponent(waiterName)}`);
+      router.push(
+        `/waiter/${targetAction}?tableId=${target.id}&waiterName=${encodeURIComponent(waiterName)}`
+      );
       return;
     }
 
-    // 2. Tisch existiert nicht im Tischplan -> Fehlermeldung, nicht neu erstellen
     showToast('err', `Tisch "${raw}" existiert nicht im Tischplan!`);
   };
 
@@ -639,8 +645,8 @@ function WaiterTablesContent() {
   }, [socket, loadPublicConfig, refreshSelectedTableOrders]);
 
   const showToast = (kind: 'ok' | 'err', text: string) => {
-    setToast({ kind, text });
-    setTimeout(() => setToast(null), 4000);
+    if (kind === 'ok') globalToast.success(text);
+    else globalToast.error(text);
   };
 
   /** Spec 6.6: Gleiche Runde noch einmal */
@@ -943,12 +949,12 @@ function WaiterTablesContent() {
     });
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950">
+    <div className="h-[100dvh] flex flex-col overflow-hidden bg-slate-950 safe-top">
       {/* Offline-Warnbanner falls WLAN abbricht */}
       {!isOnline && (
         <div className="bg-rose-600 text-white px-3 py-1.5 text-center text-xs font-black tracking-wide flex items-center justify-center gap-2 shadow-lg animate-pulse shrink-0">
-          <WifiOff className="w-4 h-4" />
-          <span>WLAN getrennt – Keine Verbindung zur Kasse! Bitte näher ans Festzelt treten.</span>
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>WLAN getrennt – Keine Verbindung zur Kasse!</span>
         </div>
       )}
 
@@ -1020,10 +1026,10 @@ function WaiterTablesContent() {
               setTimeout(() => playConfirm(), 50);
             }
           }}
-          className={`waiter-mute-btn w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border flex items-center justify-center transition active:scale-95 shrink-0 ${
+          className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border flex items-center justify-center transition active:scale-95 shrink-0 ${
             soundMuted
-              ? 'bg-rose-950/60 border-rose-800 text-rose-400'
-              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+              ? 'waiter-mute-btn'
+              : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
           }`}
           title={soundMuted ? 'Ton ist stummgeschaltet (Klicken zum Einschalten)' : 'Ton ist aktiv (Klicken zum Stummschalten)'}
         >
@@ -1031,47 +1037,51 @@ function WaiterTablesContent() {
         </button>
       </div>
 
-      {/* Suche & Filter-Leiste (34px Filter-Knöpfe, 40px Suche) */}
-      <div className="p-2 bg-slate-900/60 border-b border-slate-800 flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
+      {/* Suche & Filter-Leiste (>=40px Filter-Pills, kein Abschneiden auf 360px) */}
+      <div className="p-2 bg-slate-900/60 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center gap-1.5 shrink-0">
         <div className="relative flex-1 min-w-[140px] h-10">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
-            placeholder="Tisch suchen..."
+            placeholder="Tisch suchen …"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full h-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 font-semibold"
           />
         </div>
 
-        <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-xl border border-slate-800 shrink-0">
+        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 overflow-x-auto no-scrollbar shrink-0">
           <button
+            type="button"
             onClick={() => setFilter('ALL')}
-            className={`h-[30px] px-2.5 rounded-lg text-xs font-bold transition ${
+            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition touch-manipulation ${
               filter === 'ALL' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'
             }`}
           >
             Alle ({tables.length})
           </button>
           <button
+            type="button"
             onClick={() => setFilter('MY_TABLES')}
-            className={`h-[30px] px-2.5 rounded-lg text-xs font-bold transition ${
+            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition touch-manipulation ${
               filter === 'MY_TABLES' ? 'bg-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'
             }`}
           >
             Meine ({myTablesCount})
           </button>
           <button
+            type="button"
             onClick={() => setFilter('OCCUPIED')}
-            className={`h-[30px] px-2.5 rounded-lg text-xs font-bold transition ${
+            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition touch-manipulation ${
               filter === 'OCCUPIED' ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-white'
             }`}
           >
             Offen ({tables.filter((t) => t.openItemCount > 0).length})
           </button>
           <button
+            type="button"
             onClick={() => setFilter('FREE')}
-            className={`h-[30px] px-2.5 rounded-lg text-xs font-bold transition ${
+            className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap transition touch-manipulation ${
               filter === 'FREE' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -1080,19 +1090,19 @@ function WaiterTablesContent() {
         </div>
       </div>
 
-      {/* Tables Grid View - 3 Spalten, 92px Höhe */}
-      <div className="flex-1 overflow-y-auto p-2 sm:p-3 pb-24">
+      {/* Responsives Tischraster: 3 Spalten (5") -> 4 (7"-8") -> 5 (10") -> 6 (12"-13") */}
+      <div className="flex-1 overflow-y-auto p-2 sm:p-3 pb-4 min-h-0">
         {loading ? (
           <div className="h-full flex flex-col items-center justify-center gap-3 text-slate-400">
             <RefreshCw className="w-8 h-8 animate-spin text-blue-500" />
-            <p className="text-sm font-semibold">Lade Tischplan...</p>
+            <p className="text-sm font-semibold">Lade Tischplan …</p>
           </div>
         ) : filteredTables.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center gap-2 text-slate-400">
             <p className="text-sm font-semibold">Keine Tische gefunden.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2">
             {filteredTables.map((table) => {
               const isOccupied = table.openItemCount > 0;
               return (
@@ -1143,8 +1153,8 @@ function WaiterTablesContent() {
         )}
       </div>
 
-      {/* Tischnummern-Schnellwahl (Fest am unteren Bildschirmrand fixiert) */}
-      <div className="fixed bottom-0 left-0 right-0 z-20 p-2 sm:p-2.5 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-[0_-8px_20px_rgba(0,0,0,0.6)] flex justify-center">
+      {/* Tischnummern-Schnellwahl im Flex-Flow mit Safe-Area */}
+      <div className="flex-none p-2 sm:p-2.5 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-[0_-6px_16px_rgba(0,0,0,0.45)] flex justify-center safe-bottom">
         <button
           type="button"
           onClick={() => {
@@ -1152,7 +1162,7 @@ function WaiterTablesContent() {
             setKeypadTableNumber(directTableNumber || '');
             setShowTableKeypadModal(true);
           }}
-          className="w-full max-w-xl h-14 min-h-[56px] px-4 bg-blue-600 hover:bg-blue-500 active:scale-98 touch-manipulation text-white font-extrabold text-base rounded-[14px] shadow-lg flex items-center justify-center gap-2.5 transition"
+          className="w-full max-w-xl min-h-[52px] px-4 bg-blue-600 hover:bg-blue-500 active:scale-[0.98] touch-manipulation text-white font-extrabold text-base rounded-2xl shadow-lg flex items-center justify-center gap-2.5 transition"
         >
           <Hash className="w-5 h-5" />
           <span>Tischnummer eingeben</span>
@@ -1162,7 +1172,7 @@ function WaiterTablesContent() {
       {/* Table Action Bottom Sheet / Modal */}
       {selectedTable && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border-t sm:border border-slate-700 rounded-t-2xl sm:rounded-2xl p-5 w-full max-w-lg shadow-2xl space-y-4 animate-in slide-in-from-bottom duration-150">
+          <div className="bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-lg max-h-[92dvh] overflow-y-auto shadow-2xl space-y-4 animate-in slide-in-from-bottom duration-150 safe-bottom">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div>
                 <span className="text-xs font-mono text-slate-400">
@@ -1220,25 +1230,47 @@ function WaiterTablesContent() {
             </div>
 
             {/* Spec 6.4 / 6.6 / 6.7 / 6.10: Schnellfunktionen am Tisch */}
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <button
+                type="button"
+                onClick={() => void handleRepeatRound(selectedTable)}
+                disabled={busyAction !== null || selectedTable.openItemCount === 0}
+                className="touch-target min-h-[48px] bg-slate-800 border border-slate-700 hover:border-emerald-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40"
+                title="Letzte Runde noch einmal bestellen"
+              >
+                <Repeat className="w-4 h-4 text-emerald-400" />
+                <span>Gleiche Runde</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handlePreliminaryBill(selectedTable)}
+                disabled={busyAction !== null || selectedTable.openItemCount === 0}
+                className="touch-target min-h-[48px] bg-slate-800 border border-slate-700 hover:border-amber-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40"
+                title="Zwischenrechnung für den Gast drucken"
+              >
+                <Receipt className="w-4 h-4 text-amber-400" />
+                <span>Zwischenrechnung</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void openVoidModal(selectedTable)}
                 disabled={busyAction !== null || !isStornoEnabled}
-                className={`touch-target h-14 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`touch-target min-h-[48px] rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
                   isStornoEnabled
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 shadow-lg shadow-rose-950/50'
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 shadow'
                     : 'bg-rose-950/60 border border-rose-800 text-rose-200'
                 }`}
-
                 title={
                   !config?.enableOrderPrintDelay
-                    ? 'Storno deaktiviert (Bestellverzögerung in den Einstellungen nicht aktiv)'
+                    ? 'Storno deaktiviert (Bestellverzögerung nicht aktiv)'
                     : !activeDelayedOrder || activeDelayedOrder.remainingSeconds <= 0
                     ? 'Stornozeitfenster abgelaufen (Bon bereits im Druck)'
                     : `Storno möglich (${activeDelayedOrder.remainingSeconds}s verbleibend)`
                 }
               >
-                <Ban className="w-4 h-4 text-rose-400" />
+                <Ban className="w-4 h-4" />
                 <span>
                   {activeDelayedOrder && activeDelayedOrder.remainingSeconds > 0
                     ? `Storno (${activeDelayedOrder.remainingSeconds}s)`
@@ -1247,39 +1279,41 @@ function WaiterTablesContent() {
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setTransferMode('TRANSFER');
                   setTargetTableId('');
+                  setTransferSearch('');
                   setShowTransferModal(true);
                 }}
                 disabled={busyAction !== null || selectedTable.openItemCount === 0}
-                className="touch-target h-14 bg-slate-800 border border-slate-700 hover:border-blue-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-50"
-                title="Bestellungen auf anderen Tisch verschieben"
+                className="touch-target min-h-[48px] bg-slate-800 border border-slate-700 hover:border-blue-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40"
               >
                 <ArrowRightLeft className="w-4 h-4 text-blue-400" />
                 <span>Umbuchen</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setTransferMode('MERGE');
                   setTargetTableId('');
+                  setTransferSearch('');
                   setShowTransferModal(true);
                 }}
                 disabled={busyAction !== null || selectedTable.openItemCount === 0}
-                className="touch-target h-14 bg-slate-800 border border-slate-700 hover:border-amber-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-50"
-                title="Tisch mit anderem Tisch zusammenlegen"
+                className="touch-target min-h-[48px] bg-slate-800 border border-slate-700 hover:border-amber-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 disabled:opacity-40"
               >
                 <GitMerge className="w-4 h-4 text-amber-400" />
                 <span>Zusammenlegen</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setTableHistoryTarget({ id: selectedTable.id, label: selectedTable.label });
                 }}
-                className="touch-target h-14 bg-slate-800 border border-slate-700 hover:border-blue-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95 shadow"
-                title="Alle bisherigen Bestellungen an diesem Tisch anzeigen"
+                className="touch-target min-h-[48px] bg-slate-800 border border-slate-700 hover:border-blue-500 text-slate-100 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95"
               >
                 <History className="w-4 h-4 text-blue-400" />
                 <span>Bestellverlauf</span>
@@ -1315,24 +1349,50 @@ function WaiterTablesContent() {
               </button>
             </div>
 
-            <div>
-              <label className="text-xs text-slate-400 font-bold block mb-1.5">
-                Zieltisch auswählen:
-              </label>
-              <select
-                value={targetTableId}
-                onChange={(e) => setTargetTableId(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-2xl p-3 text-white text-sm font-semibold"
-              >
-                <option value="">-- Bitte Zieltisch wählen --</option>
+            <div className="space-y-2.5">
+              <label className="text-xs text-slate-400 font-bold block">Zieltisch antippen:</label>
+              <input
+                type="text"
+                value={transferSearch}
+                onChange={(e) => setTransferSearch(e.target.value)}
+                placeholder="Tischnummer filtern …"
+                className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-semibold"
+              />
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-[42dvh] overflow-y-auto pr-0.5">
                 {tables
-                  .filter((t) => t.id !== selectedTable.id)
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      Tisch {t.tableNumber}: {t.label} ({t.openItemCount > 0 ? `${t.openItemCount} offene Posten` : 'Frei'})
-                    </option>
-                  ))}
-              </select>
+                  .filter(
+                    (t) =>
+                      t.id !== selectedTable.id &&
+                      (!transferSearch.trim() ||
+                        String(t.tableNumber).includes(transferSearch.trim()) ||
+                        t.label.toLowerCase().includes(transferSearch.trim().toLowerCase()))
+                  )
+                  .map((t) => {
+                    const active = targetTableId === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHapticFeedback();
+                          setTargetTableId(t.id);
+                        }}
+                        className={`min-h-[52px] p-2 rounded-xl border text-center flex flex-col items-center justify-center transition touch-manipulation ${
+                          active
+                            ? 'bg-blue-600 border-blue-400 text-white shadow'
+                            : t.openItemCount > 0
+                            ? 'bg-amber-950/50 border-amber-700 text-amber-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-600'
+                        }`}
+                      >
+                        <span className="font-black text-xs leading-tight truncate max-w-full">{t.label}</span>
+                        <span className={`text-[10px] ${active ? 'text-blue-100' : 'text-slate-400'}`}>
+                          {t.openItemCount > 0 ? `${t.openItemCount} Pos.` : 'Frei'}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -1506,7 +1566,7 @@ function WaiterTablesContent() {
 
             <label className="flex items-center justify-between p-3 bg-slate-950 rounded-2xl border border-slate-800">
               <span className="text-xs font-bold text-slate-300">
-                Als „Nicht bezahlt" für Schwund-Statistik buchen
+                Als „Nicht bezahlt“ für Schwund-Statistik buchen
               </span>
               <input
                 type="checkbox"
@@ -1576,23 +1636,7 @@ function WaiterTablesContent() {
         </div>
       )}
 
-      {/* Rückmeldung */}
-      {toast && (
-        <div
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-5 py-3 rounded-2xl border shadow-2xl font-bold text-sm flex items-center gap-2 max-w-[92vw] ${
-            toast.kind === 'ok'
-              ? 'bg-emerald-950 border-emerald-700 text-emerald-200'
-              : 'bg-rose-950 border-rose-700 text-rose-200'
-          }`}
-        >
-          {toast.kind === 'ok' ? (
-            <CheckCircle2 className="w-5 h-5 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-5 h-5 shrink-0" />
-          )}
-          <span>{toast.text}</span>
-        </div>
-      )}
+      {/* Einheitliches globales Toast-System aktiv (kein lokaler Überlappungs-Toast) */}
 
       {/* Waiter Name Prompt Modal */}
       {showWaiterPrompt && (
@@ -1787,16 +1831,16 @@ function WaiterTablesContent() {
         </div>
       )}
 
-      {/* Touch-Keypad Modal für Tischnummern (0-9) */}
+      {/* Touch-Keypad Modal für Tischnummern (0-9) mit Bestellen & Kassieren */}
       {showTableKeypadModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-sm w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <Hash className="w-5 h-5 text-blue-400" />
-                <h3 className="font-extrabold text-base text-white">Tischnummer eingeben</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-4 sm:p-5 max-w-sm w-full max-h-[92dvh] overflow-y-auto shadow-2xl space-y-3">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800 gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Hash className="w-5 h-5 text-blue-400 shrink-0" />
+                <h3 className="font-extrabold text-sm sm:text-base text-white truncate">Tischnummer</h3>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -1804,36 +1848,35 @@ function WaiterTablesContent() {
                     setAutoReopenKeypad(next);
                     localStorage.setItem('openbon_auto_open_table_keypad', next ? '1' : '0');
                   }}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 transition ${
+                  className={`px-2.5 min-h-[36px] rounded-xl text-[11px] font-bold border flex items-center gap-1 transition ${
                     autoReopenKeypad
-                      ? 'bg-blue-600/30 text-blue-300 border-blue-500/80 shadow-sm'
+                      ? 'bg-blue-600/30 text-blue-300 border-blue-500/80'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}
                   title="Automatisch nach Bestellung/Kassieren wieder öffnen"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Auto-Öffnen: {autoReopenKeypad ? 'AN' : 'AUS'}</span>
+                  <span>Auto: {autoReopenKeypad ? 'AN' : 'AUS'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowTableKeypadModal(false)}
-                  className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center font-bold"
+                  className="w-10 h-10 rounded-xl bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center"
+                  aria-label="Schließen"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            {/* Display der eingegebenen Tischnummer */}
-            <div className="bg-slate-950 border-2 border-blue-500 rounded-xl p-4 text-center">
-              <span className="text-xs text-slate-400 font-bold block mb-1">Ausgewählter Tisch:</span>
-              <div className="text-3xl font-black font-mono text-amber-300 min-h-[40px]">
+            <div className="bg-slate-950 border-2 border-blue-500 rounded-2xl p-3 text-center">
+              <span className="text-[11px] text-slate-400 font-bold block">Ausgewählter Tisch</span>
+              <div className="text-2xl sm:text-3xl font-black font-mono text-amber-300 min-h-[34px]">
                 {keypadTableNumber ? `Tisch ${keypadTableNumber}` : '—'}
               </div>
             </div>
 
-            {/* 0-9 Keypad Matrix */}
-            <div className="grid grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-3 gap-2">
               {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => (
                 <button
                   key={digit}
@@ -1844,7 +1887,7 @@ function WaiterTablesContent() {
                       setKeypadTableNumber((prev) => `${prev}${digit}`);
                     }
                   }}
-                  className="min-h-[56px] rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-white font-mono font-black text-2xl shadow transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
+                  className="min-h-[48px] sm:min-h-[54px] rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-white font-mono font-black text-xl sm:text-2xl shadow transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
                 >
                   {digit}
                 </button>
@@ -1855,7 +1898,7 @@ function WaiterTablesContent() {
                   triggerHapticFeedback();
                   setKeypadTableNumber('');
                 }}
-                className="min-h-[56px] rounded-xl bg-slate-800/60 hover:bg-slate-800 text-rose-400 font-bold text-sm transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
+                className="min-h-[48px] sm:min-h-[54px] rounded-xl bg-slate-800/60 hover:bg-slate-800 text-rose-400 font-bold text-sm transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
               >
                 C
               </button>
@@ -1867,7 +1910,7 @@ function WaiterTablesContent() {
                     setKeypadTableNumber((prev) => `${prev}0`);
                   }
                 }}
-                className="min-h-[56px] rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-white font-mono font-black text-2xl shadow transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
+                className="min-h-[48px] sm:min-h-[54px] rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-white font-mono font-black text-xl sm:text-2xl shadow transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
               >
                 0
               </button>
@@ -1877,22 +1920,33 @@ function WaiterTablesContent() {
                   triggerHapticFeedback();
                   setKeypadTableNumber((prev) => prev.slice(0, -1));
                 }}
-                className="min-h-[56px] rounded-xl bg-slate-800/60 hover:bg-slate-800 text-amber-400 font-bold text-base transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
+                className="min-h-[48px] sm:min-h-[54px] rounded-xl bg-slate-800/60 hover:bg-slate-800 text-amber-400 font-bold transition active:scale-95 touch-manipulation flex items-center justify-center border border-slate-700"
+                aria-label="Letzte Ziffer löschen"
               >
                 <Delete className="w-5 h-5 text-amber-400" />
               </button>
             </div>
 
-            {/* Bestätigen Button */}
-            <button
-              type="button"
-              disabled={!keypadTableNumber || isCreatingTable}
-              onClick={() => openTableFromNumber(keypadTableNumber)}
-              className="w-full min-h-[52px] bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-[14px] font-black text-base shadow-lg shadow-emerald-950/60 transition active:scale-95 touch-manipulation flex items-center justify-center gap-2"
-            >
-              <ArrowRight className="w-5 h-5" />
-              <span>Tisch öffnen & Bestellen</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!keypadTableNumber || isCreatingTable}
+                onClick={() => void openTableFromNumber(keypadTableNumber, 'order')}
+                className="min-h-[52px] bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-2xl font-black text-sm shadow transition active:scale-95 touch-manipulation flex items-center justify-center gap-1.5"
+              >
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <span>Bestellen</span>
+              </button>
+              <button
+                type="button"
+                disabled={!keypadTableNumber || isCreatingTable}
+                onClick={() => void openTableFromNumber(keypadTableNumber, 'payment')}
+                className="min-h-[52px] bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-600 text-white rounded-2xl font-black text-sm shadow transition active:scale-95 touch-manipulation flex items-center justify-center gap-1.5"
+              >
+                <CreditCard className="w-4 h-4 shrink-0" />
+                <span>Kassieren</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

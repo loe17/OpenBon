@@ -113,9 +113,12 @@ function depositCentsOf(o: { depositCents?: number | null; deposit?: number | nu
 export function resolveOrderItem(
   product: ResolvableProduct,
   basePriceCents: number,
-  input: { variantName?: string | null; selectedOptions?: unknown }
+  input: { variantId?: string | null; variantName?: string | null; selectedOptions?: unknown }
 ): ResolvedItem {
-  const variant = input.variantName
+  const variant = input.variantId
+    ? (product.variants || []).find((v) => v.id === input.variantId) ||
+      (input.variantName ? (product.variants || []).find((v) => v.name === input.variantName) || null : null)
+    : input.variantName
     ? (product.variants || []).find((v) => v.name === input.variantName) || null
     : null;
 

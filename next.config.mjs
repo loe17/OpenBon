@@ -4,20 +4,11 @@ import path from 'path';
 const nextConfig = {
   reactStrictMode: true,
   swcMinify: true,
-  allowedDevOrigins: [
-    "openbon.local",
-    "openbon.local:3000",
-    "openbon.local:80",
-    "localhost",
-    "localhost:3000",
-    "127.0.0.1",
-    "127.0.0.1:3000"
-  ],
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: false,
   },
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   webpack: (config) => {
     // Verhindert ENOSPC (Disk Full durch Webpack PackFileCache) auf RPi und kleinen Servern
@@ -30,12 +21,10 @@ const nextConfig = {
   },
   experimental: {
     // WICHTIG (Next.js 14): Ohne diesen Schalter wird `src/instrumentation.ts`
-    // gar nicht ausgefuehrt. Genau dort werden das JWT-Session-Secret erzeugt
-    // sowie Diagnose-, Aufraeum- und Backup-Zyklus gestartet - ohne den Hook
-    // liefen alle vier still ins Leere.
+    // nicht ausgefuehrt (Session-Secret, Diagnose, Aufraeum- und Backup-Zyklus).
     instrumentationHook: true,
-    serverComponentsExternalPackages: ["@prisma/client", "prisma", "iconv-lite", "pdf-parse"]
-  }
+    serverComponentsExternalPackages: ['@prisma/client', 'prisma', 'iconv-lite', 'pdf-parse'],
+  },
 };
 
 export default nextConfig;

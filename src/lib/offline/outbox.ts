@@ -4,18 +4,17 @@
  * Alle kassenrelevanten Schreibvorgaenge (Bestellung, Zahlung) laufen ueber
  * `sendWithOutboxFallback`. Kann der Server den Vorgang nicht bestaetigen,
  * wird er lokal (IndexedDB, Fallback localStorage) zwischengespeichert und
- * mit wachsendem Abstand (Backoff) erneut gesendet.
+ * streng chronologisch (`createdAt` aufsteigend) mit wachsendem Abstand
+ * (Backoff) erneut gesendet.
  *
- * WICHTIG fuer die Bedienoberflaeche: `success: true` bedeutet NICHT
- * automatisch "vom Server gebucht". Nur wenn `pending` unwahr ist, liegt eine
- * echte Serverbestaetigung samt `data` vor. Ist `pending` gesetzt, muss die
- * Station einen Hinweis "noch nicht bestaetigt" anzeigen und darf keine
- * Bonnummer / kein Abholtoken aus `data` lesen.
+ * Bei HTTP 401 waehrend des Nachsendens wird der Vorgang NICHT als FAILED
+ * verworfen, sondern als `PAUSED_AUTH` geparkt, bis die Station erneut
+ * angemeldet ist.
  */
 
 export type OutboxPayload = Record<string, any>;
 
-export type OutboxFailureReason = 'OFFLINE' | 'SERVER_ERROR' | 'NETWORK_ERROR';
+export type OutboxFailureReason = 'OFFLINE' | 'SERVER_ERROR' | 'NETWORK_ERROR' | 'AUTH_REQUIRED';
 
 export interface OutboxItem {
   id: string; // Eindeutige Idempotency-Key UUID
@@ -27,7 +26,7 @@ export interface OutboxItem {
   lastError?: string;
   /** Zeitpunkt, ab dem der naechste Sendeversuch erlaubt ist (Backoff). */
   nextAttemptAt?: number;
-  status?: 'PENDING' | 'FAILED';
+  status?: 'PENDING' | 'FAILED' | 'PAUSED_AUTH';
   /** Grund, warum der Vorgang eingereiht wurde. */
   reason?: OutboxFailureReason;
 }
@@ -41,6 +40,8 @@ export interface OutboxSendResult {
   queuedOffline?: boolean;
   /** Server hat den Vorgang NICHT bestaetigt - Ausgang noch offen. */
   pending?: boolean;
+  /** True wenn Sitzung abgelaufen (HTTP 401) */
+  authRequired?: boolean;
   reason?: OutboxFailureReason;
   error?: string;
 }
@@ -48,6 +49,7 @@ export interface OutboxSendResult {
 export interface OutboxState {
   pending: number;
   failed: number;
+  pausedAuth: number;
 }
 
 const DB_NAME = 'openbon_offline_db';
@@ -59,8 +61,21 @@ const BACKOFF_STEPS_MS = [2_000, 10_000, 30_000, 120_000, 300_000];
 const MAX_ATTEMPTS = BACKOFF_STEPS_MS.length;
 /** Intervall, in dem faellige Vorgaenge automatisch nachgesendet werden. */
 const AUTO_SYNC_INTERVAL_MS = 15_000;
+const FETCH_TIMEOUT_MS = 5_000;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+function createTimeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms);
+  }
+  if (typeof AbortController !== 'undefined') {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  }
+  return undefined;
+}
 
 function getDb(): Promise<IDBDatabase> {
   if (typeof window === 'undefined' || !window.indexedDB) {
@@ -90,7 +105,6 @@ function generateIdempotencyKey(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`;
 }
 
-/** Wartezeit bis zum naechsten Versuch, abhaengig von der Versuchszahl. */
 function backoffDelay(attempts: number): number {
   const idx = Math.min(Math.max(attempts, 0), BACKOFF_STEPS_MS.length - 1);
   return BACKOFF_STEPS_MS[idx];
@@ -111,15 +125,17 @@ function writeLocalItems(items: OutboxItem[]): void {
   } catch {}
 }
 
-/**
- * Reiht einen Vorgang (Bestellung / Bezahlung) in die Offline-Outbox ein.
- */
+function sortByCreatedAtAsc(items: OutboxItem[]): OutboxItem[] {
+  return [...items].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
 export async function enqueueOutboxItem(
   type: 'ORDER' | 'PAYMENT',
   endpoint: string,
   payload: OutboxPayload,
   reason: OutboxFailureReason = 'OFFLINE',
-  lastError?: string
+  lastError?: string,
+  status: 'PENDING' | 'PAUSED_AUTH' = 'PENDING'
 ): Promise<OutboxItem> {
   const idempotencyKey = (payload.idempotencyKey as string) || generateIdempotencyKey('ob');
 
@@ -131,7 +147,7 @@ export async function enqueueOutboxItem(
     createdAt: Date.now(),
     attempts: 0,
     nextAttemptAt: Date.now() + backoffDelay(0),
-    status: 'PENDING',
+    status,
     reason,
     lastError,
   };
@@ -145,7 +161,6 @@ export async function enqueueOutboxItem(
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Fallback auf localStorage
     const existing = readLocalItems();
     existing.push(item);
     writeLocalItems(existing);
@@ -155,9 +170,6 @@ export async function enqueueOutboxItem(
   return item;
 }
 
-/**
- * Aktualisiert den Status eines Eintrags in der IndexedDB.
- */
 export async function updateOutboxItem(item: OutboxItem): Promise<void> {
   try {
     const db = await getDb();
@@ -180,74 +192,81 @@ export async function updateOutboxItem(item: OutboxItem): Promise<void> {
   notifyOutboxListeners();
 }
 
-/** Liest ausnahmslos alle gespeicherten Vorgaenge (auch endgueltig fehlgeschlagene). */
+/** Liest ausnahmslos alle gespeicherten Vorgaenge, chronologisch aufsteigend sortiert. */
 export async function getAllOutboxItems(): Promise<OutboxItem[]> {
   try {
     const db = await getDb();
-    return await new Promise<OutboxItem[]>((resolve, reject) => {
+    const items = await new Promise<OutboxItem[]>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const request = tx.objectStore(STORE_NAME).getAll();
       request.onsuccess = () => resolve((request.result as OutboxItem[]) || []);
       request.onerror = () => reject(request.error);
     });
+    return sortByCreatedAtAsc(items);
   } catch {
-    return readLocalItems();
+    return sortByCreatedAtAsc(readLocalItems());
   }
 }
 
-/**
- * Liest alle wartenden Outbox-Vorgänge aus (ohne endgueltig fehlgeschlagene).
- */
 export async function getPendingOutboxItems(): Promise<OutboxItem[]> {
   const items = await getAllOutboxItems();
-  return items.filter((i) => i.status !== 'FAILED');
+  return items.filter((i) => i.status !== 'FAILED' && i.status !== 'PAUSED_AUTH');
 }
 
-/**
- * Vorgaenge, die nach {@link MAX_ATTEMPTS} Versuchen aufgegeben wurden.
- * Diese muessen der Bedienung angezeigt werden - sonst geht Umsatz still verloren.
- */
+export async function getPausedAuthOutboxItems(): Promise<OutboxItem[]> {
+  const items = await getAllOutboxItems();
+  return items.filter((i) => i.status === 'PAUSED_AUTH');
+}
+
 export async function getFailedOutboxItems(): Promise<OutboxItem[]> {
   const items = await getAllOutboxItems();
   return items.filter((i) => i.status === 'FAILED');
 }
 
-/** Wartende Vorgaenge, deren Backoff-Fenster abgelaufen ist. */
 async function getDueOutboxItems(): Promise<OutboxItem[]> {
   const now = Date.now();
   const items = await getPendingOutboxItems();
   return items.filter((i) => !i.nextAttemptAt || i.nextAttemptAt <= now);
 }
 
-/** Zaehlerstand fuer Statusanzeigen. */
 export async function getOutboxState(): Promise<OutboxState> {
   const items = await getAllOutboxItems();
   return {
-    pending: items.filter((i) => i.status !== 'FAILED').length,
+    pending: items.filter((i) => !i.status || i.status === 'PENDING').length,
     failed: items.filter((i) => i.status === 'FAILED').length,
+    pausedAuth: items.filter((i) => i.status === 'PAUSED_AUTH').length,
   };
 }
 
-/**
- * Setzt aufgegebene Vorgaenge zurueck in die Warteschlange (manuelles "Erneut senden").
- */
 export async function retryFailedOutboxItems(): Promise<number> {
-  const failed = await getFailedOutboxItems();
-  for (const item of failed) {
+  const items = await getAllOutboxItems();
+  const toRetry = items.filter((i) => i.status === 'FAILED' || i.status === 'PAUSED_AUTH');
+  for (const item of toRetry) {
     item.status = 'PENDING';
     item.attempts = 0;
     item.nextAttemptAt = Date.now();
     await updateOutboxItem(item);
   }
-  if (failed.length > 0) {
+  if (toRetry.length > 0) {
     await syncOutboxWithServer();
   }
-  return failed.length;
+  return toRetry.length;
 }
 
-/**
- * Entfernt einen erfolgreich synchronisierten Eintrag aus der Outbox.
- */
+/** Nach erfolgreicher Neuanmeldung alle wegen 401 geparkten Vorgaenge wieder anstossen. */
+export async function resumePausedAuthOutboxItems(): Promise<number> {
+  const paused = await getPausedAuthOutboxItems();
+  for (const item of paused) {
+    item.status = 'PENDING';
+    item.nextAttemptAt = Date.now();
+    await updateOutboxItem(item);
+  }
+  if (paused.length > 0) {
+    await syncOutboxWithServer();
+  }
+  return paused.length;
+}
+
 export async function removeOutboxItem(id: string): Promise<void> {
   try {
     const db = await getDb();
@@ -263,29 +282,19 @@ export async function removeOutboxItem(id: string): Promise<void> {
   notifyOutboxListeners();
 }
 
-/**
- * Verwirft einen endgueltig fehlgeschlagenen Vorgang bewusst (Bedienung hat ihn
- * anderweitig erfasst oder storniert).
- */
 export async function discardFailedOutboxItem(id: string): Promise<void> {
   await removeOutboxItem(id);
 }
 
-/**
- * Sendet einen Request direkt. Bei Offline, Netzwerkfehler oder Serverfehler wird
- * der Request in die lokale Outbox eingereiht und mit `pending: true` gemeldet.
- */
 export async function sendWithOutboxFallback(
   type: 'ORDER' | 'PAYMENT',
   endpoint: string,
   payload: OutboxPayload
 ): Promise<OutboxSendResult> {
   const idempotencyKey = (payload.idempotencyKey as string) || generateIdempotencyKey('ob');
-
   const bodyWithKey = { ...payload, idempotencyKey };
 
-  // Wenn der Browser offline ist, direkt einreihen
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     await enqueueOutboxItem(type, endpoint, bodyWithKey, 'OFFLINE');
     return {
       success: true,
@@ -304,6 +313,7 @@ export async function sendWithOutboxFallback(
         'X-Idempotency-Key': idempotencyKey,
       },
       body: JSON.stringify(bodyWithKey),
+      signal: createTimeoutSignal(FETCH_TIMEOUT_MS),
     });
 
     if (res.ok) {
@@ -311,9 +321,25 @@ export async function sendWithOutboxFallback(
       return { success: true, data };
     }
 
-    // 5xx: Der Server ist erreichbar, hat den Vorgang aber nicht verarbeitet.
-    // Das ist KEIN Offline-Fall - der Vorgang wird zwar zum Nachsenden gesichert,
-    // die Station muss ihn aber als "noch nicht bestaetigt" kennzeichnen.
+    if (res.status === 401) {
+      await enqueueOutboxItem(
+        type,
+        endpoint,
+        bodyWithKey,
+        'AUTH_REQUIRED',
+        'Sitzung abgelaufen (401) – nach Neuanmeldung wird automatisch synchronisiert.',
+        'PAUSED_AUTH'
+      );
+      return {
+        success: false,
+        queuedOffline: true,
+        pending: true,
+        authRequired: true,
+        reason: 'AUTH_REQUIRED',
+        error: 'Sitzung abgelaufen – Vorgang wurde lokal geparkt. Bitte neu anmelden.',
+      };
+    }
+
     if (res.status >= 500) {
       const serverMsg = await res
         .json()
@@ -330,11 +356,9 @@ export async function sendWithOutboxFallback(
       };
     }
 
-    // 4xx: fachlicher Fehler - erneutes Senden wuerde denselben Fehler erzeugen.
     const errData = await res.json().catch(() => ({}));
     return { success: false, error: errData.error || `Server-Fehler (${res.status})` };
   } catch (netErr) {
-    // Netzwerk-Abbruch / Timeout -> in Outbox einreihen
     const message = netErr instanceof Error ? netErr.message : String(netErr);
     await enqueueOutboxItem(type, endpoint, bodyWithKey, 'NETWORK_ERROR', message);
     return {
@@ -347,14 +371,9 @@ export async function sendWithOutboxFallback(
   }
 }
 
-let syncInFlight: Promise<{ synced: number; failed: number }> | null = null;
+let syncInFlight: Promise<{ synced: number; failed: number; pausedAuth?: number }> | null = null;
 
-/**
- * Synchronisiert alle faelligen Outbox-Vorgänge mit dem Server.
- * Mehrfachaufrufe (Reconnect + Timer + Button) laufen zusammen, damit ein
- * Vorgang nicht parallel doppelt gesendet wird.
- */
-export async function syncOutboxWithServer(): Promise<{ synced: number; failed: number }> {
+export async function syncOutboxWithServer(): Promise<{ synced: number; failed: number; pausedAuth?: number }> {
   if (syncInFlight) return syncInFlight;
   syncInFlight = runSync().finally(() => {
     syncInFlight = null;
@@ -362,16 +381,17 @@ export async function syncOutboxWithServer(): Promise<{ synced: number; failed: 
   return syncInFlight;
 }
 
-async function runSync(): Promise<{ synced: number; failed: number }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { synced: 0, failed: 0 };
+async function runSync(): Promise<{ synced: number; failed: number; pausedAuth: number }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { synced: 0, failed: 0, pausedAuth: 0 };
   }
 
   const items = await getDueOutboxItems();
-  if (items.length === 0) return { synced: 0, failed: 0 };
+  if (items.length === 0) return { synced: 0, failed: 0, pausedAuth: 0 };
 
   let synced = 0;
   let failed = 0;
+  let pausedAuth = 0;
 
   for (const item of items) {
     try {
@@ -382,6 +402,7 @@ async function runSync(): Promise<{ synced: number; failed: number }> {
           'X-Idempotency-Key': item.id,
         },
         body: JSON.stringify(item.payload),
+        signal: createTimeoutSignal(FETCH_TIMEOUT_MS),
       });
 
       if (res.ok) {
@@ -390,9 +411,18 @@ async function runSync(): Promise<{ synced: number; failed: number }> {
         continue;
       }
 
+      // HTTP 401: Sitzung abgelaufen -> NICHT als FAILED aufgeben, sondern parken!
+      if (res.status === 401) {
+        item.status = 'PAUSED_AUTH';
+        item.reason = 'AUTH_REQUIRED';
+        item.lastError = 'Sitzung abgelaufen (401) – Neuanmeldung erforderlich.';
+        await updateOutboxItem(item);
+        pausedAuth++;
+        continue;
+      }
+
       item.attempts += 1;
       item.lastError = `Server-Status ${res.status}`;
-      // 4xx ist fachlich - erneutes Senden aendert nichts.
       if (res.status >= 400 && res.status < 500) {
         item.status = 'FAILED';
         item.reason = 'SERVER_ERROR';
@@ -419,17 +449,16 @@ async function runSync(): Promise<{ synced: number; failed: number }> {
   }
 
   notifyOutboxListeners();
-  return { synced, failed };
+  return { synced, failed, pausedAuth };
 }
 
-// Event-Listener für Outbox-Änderungen in der UI
-type Listener = (count: number, failed: number) => void;
+type Listener = (count: number, failed: number, pausedAuth?: number) => void;
 const listeners = new Set<Listener>();
 
 export function subscribeToOutbox(listener: Listener): () => void {
   listeners.add(listener);
   getOutboxState()
-    .then((state) => listener(state.pending, state.failed))
+    .then((state) => listener(state.pending, state.failed, state.pausedAuth))
     .catch(() => {});
   return () => {
     listeners.delete(listener);
@@ -439,19 +468,18 @@ export function subscribeToOutbox(listener: Listener): () => void {
 function notifyOutboxListeners() {
   getOutboxState()
     .then((state) => {
-      listeners.forEach((l) => l(state.pending, state.failed));
+      listeners.forEach((l) => l(state.pending, state.failed, state.pausedAuth));
     })
     .catch(() => {});
 }
 
-// Automatisches Nachsenden: bei Reconnect sofort, danach im Backoff-Takt.
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     void syncOutboxWithServer();
   });
 
   window.setInterval(() => {
-    if (!navigator.onLine) return;
+    if (navigator.onLine === false) return;
     void getDueOutboxItems().then((due) => {
       if (due.length > 0) void syncOutboxWithServer();
     });

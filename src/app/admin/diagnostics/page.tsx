@@ -56,13 +56,6 @@ interface DiagnosticReport {
     currency: string;
     enableTax: boolean;
     enableGuestSelfOrder: boolean;
-    haPartnerUrl: string | null;
-  };
-  license: {
-    tier: string;
-    maxDevices: number;
-    isValid: boolean;
-    features: string[];
   };
   internet?: {
     online: boolean;
@@ -121,22 +114,32 @@ export default function DiagnosticsPage() {
     }
   };
 
-  const runDiagnostics = async () => {
+  const runDiagnostics = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/diagnostics');
+      const res = await fetch('/api/diagnostics', { signal });
+      if (!res.ok) return;
       const data = await res.json();
-      setReport(data);
-      setLastCheckTime(new Date().toLocaleTimeString('de-DE'));
+      if (!signal?.aborted) {
+        setReport(data);
+        setLastCheckTime(new Date().toLocaleTimeString('de-DE'));
+      }
     } catch (e) {
-      console.error('Diagnostics failed', e);
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      if (!signal?.aborted) {
+        console.error('Diagnostics failed', e);
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    runDiagnostics();
+    const controller = new AbortController();
+    void runDiagnostics(controller.signal);
+    return () => controller.abort();
   }, []);
 
   const handlePrintAllTestTickets = async () => {
@@ -254,7 +257,7 @@ export default function DiagnosticsPage() {
         {/* Action Toolbar */}
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
-            onClick={runDiagnostics}
+            onClick={() => void runDiagnostics()}
             disabled={loading}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-xl text-xs font-bold transition border border-slate-700"
           >
@@ -294,7 +297,7 @@ export default function DiagnosticsPage() {
             onClick={runPreflight}
             disabled={preflightLoading}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 rounded-xl text-xs font-black transition shadow-md shadow-amber-950/50"
-            title="DB, HA-Partner, Drucker & Backup-Replikat vor Festbeginn prüfen"
+            title="DB, Drucker & Backup-Status vor Festbeginn prüfen"
           >
             <ShieldCheck className={`w-4 h-4 ${preflightLoading ? 'animate-pulse' : ''}`} />
             <span>{preflightLoading ? 'Prüft...' : 'Preflight-Check'}</span>
@@ -318,7 +321,7 @@ export default function DiagnosticsPage() {
           <div className="text-xs">
             <div className="font-bold text-amber-300">Preflight-Check (Lautloser Software-Check)</div>
             <div className="text-slate-400 mt-0.5 leading-relaxed">
-              Prüft im Hintergrund Datenbank, Festplatte, HA-Partner und Netzwerk. <strong>Kein Papierverbrauch, keine Kassenlade.</strong>
+              Prüft im Hintergrund Datenbank, Festplatte, Litestream-Backup und Netzwerk. <strong>Kein Papierverbrauch, keine Kassenlade.</strong>
             </div>
           </div>
         </div>
@@ -349,7 +352,7 @@ export default function DiagnosticsPage() {
               <ShieldCheck className="w-4 h-4" />
               Preflight-Check vor Festbeginn ({new Date(preflight.checkedAt).toLocaleTimeString('de-DE')})
             </h3>
-            <span className="text-[11px] font-mono opacity-70">HA-Rolle: {preflight.role}</span>
+            <span className="text-[11px] font-mono opacity-70">Modus: Einzelserver (SQLite WAL)</span>
           </div>
           <div className="grid gap-1.5 sm:grid-cols-2">
             {preflight.checks.map((check) => (

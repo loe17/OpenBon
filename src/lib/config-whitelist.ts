@@ -1,13 +1,8 @@
-import { hashPin } from './auth-pin';
+import { hashPin, isWeakPin } from './auth-pin';
 
 /**
- * M5.3 Zentrale Feld-Whitelist und Sanitisierung fuer EventConfig-Eingaben.
- *
- * Bis v0.4.9 liess der Backup-Restore beliebiges JSON direkt in die
- * EventConfig-Konfiguration schreiben (Mass Assignment) - ein manipuliertes
- * "Backup" konnte so sessionSecret, haSyncSecret, haRole & Co. ueberschreiben.
- * Diese Shared-Whitelist wird von /api/config (POST) UND /api/backup
- * (Restore) verwendet.
+ * Zentrale Feld-Whitelist und Sanitisierung fuer EventConfig-Eingaben.
+ * Wird von /api/config (POST/PUT/PATCH) UND /api/backup (Restore) verwendet.
  */
 export const ALLOWED_CONFIG_FIELDS = [
   'name',
@@ -89,16 +84,11 @@ export const ALLOWED_CONFIG_FIELDS = [
   'cardVrPayEnabled',
   'cardSparkasseEnabled',
   'cardZvtEnabled',
-  'cardStripeEnabled',
-  'cardZettleEnabled',
   'sumupMerchantCode',
   'sumupAppId',
   'vrPayApiKey',
   'vrPayTerminalId',
   'sparkasseMerchantId',
-  'stripeSecretKey',
-  'stripePublishableKey',
-  'stripeLocationId',
   'zvtHost',
   'zvtPort',
   'zvtPassword',
@@ -110,11 +100,6 @@ export const ALLOWED_CONFIG_FIELDS = [
   'datevConsultantNumber',
   'datevClientNumber',
   'datevCashAccount',
-  'licenseKey',
-  'haRole',
-  'haPartnerUrl',
-  'haAutoFailover',
-  'haAutoFailback',
   'aisles',
   'tablePlanLandmarks',
   'tokenSequence',
@@ -178,8 +163,6 @@ export const CONFIG_BOOLEAN_FIELDS = new Set<string>([
   'receiptDrinkShowWaiter',
   'receiptDrinkShowTimestamp',
   'receiptDrinkShowOptions',
-  'haAutoFailover',
-  'haAutoFailback',
   'initialPinSet',
   'enableWaiterReceiptPrint',
   'enablePosReceiptPrint',
@@ -192,14 +175,12 @@ export const CONFIG_BOOLEAN_FIELDS = new Set<string>([
   'cardVrPayEnabled',
   'cardSparkasseEnabled',
   'cardZvtEnabled',
-  'cardStripeEnabled',
-  'cardZettleEnabled',
 ]);
 
-/** Bewusst NICHT ueberschreibbare System-/Geheimfelder im Restore-Pfad */
+/** Niemals ueberschreibbare Laufzeit-Geheimfelder */
 export const FORBIDDEN_RESTORE_FIELDS = new Set<string>([
   'sessionSecret',
-  'haSyncSecret',
+  'receiptSigningSecret',
 ]);
 
 export function sanitizeConfigInput(body: Record<string, unknown>): Record<string, unknown> {
@@ -209,7 +190,6 @@ export function sanitizeConfigInput(body: Record<string, unknown>): Record<strin
     if (!(field in body)) continue;
     const value = body[field];
     if (value === undefined) continue;
-    // Restore/Update duerfen Geheimnisse der Runtime-Verwaltung niemals setzen.
     if (FORBIDDEN_RESTORE_FIELDS.has(field)) continue;
 
     if (CONFIG_NUMERIC_FIELDS.has(field)) {
@@ -237,18 +217,31 @@ export function sanitizeConfigInput(body: Record<string, unknown>): Record<strin
 const PIN_FIELDS = ['adminPin', 'posPin', 'kitchenPin', 'waiterPin'] as const;
 
 /**
- * Wandelt Klartext-PINs aus Eingaben automatisch in PBKDF2-Hashes um -
- * identisches Verhalten wie das bisherige /api/config POST.
+ * Validiert und hasht Klartext-PINs als PBKDF2-Hashes.
+ * Leere Zeichenketten oder unveraenderte Platzhalter werden entfernt, damit
+ * gespeicherte PINs nicht versehentlich geloescht werden.
  */
 export function hashPlaintextConfigPins(
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  options: { allowWeakInRestore?: boolean } = {}
 ): Record<string, unknown> {
   for (const field of PIN_FIELDS) {
+    if (!(field in data)) continue;
     const raw = data[field];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    if (!raw.trim().startsWith('$pbkdf2$')) {
-      data[field] = hashPin(raw.trim());
+    if (typeof raw !== 'string' || !raw.trim()) {
+      delete data[field];
+      continue;
     }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('$pbkdf2$')) {
+      continue;
+    }
+    if (!options.allowWeakInRestore && isWeakPin(trimmed)) {
+      throw new Error(
+        `Ungültige PIN für "${field}": Mindestens 6 Ziffern (6–12) und keine einfache Zahlenfolge.`
+      );
+    }
+    data[field] = hashPin(trimmed);
   }
   return data;
 }

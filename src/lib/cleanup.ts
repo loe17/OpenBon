@@ -1,12 +1,9 @@
 import prisma from './db';
+import { pruneRateLimitStore } from './rate-limiter';
 
 const RETENTION = {
-  // SyncJournal lange genug für Standby-Aufholung nach Urlaub/Wochenende (Sequenzbruch vermeiden)
-  syncJournalDays: 30,
   chatMessageDays: 7,
-  actionLogDays: 90,
   diagnosticRunDays: 30,
-  // Idempotenz über Fest-Dauer + Puffer (sonst Doppelbuchung bei Spät-Replay)
   idempotencyKeyHours: 24 * 14,
 } as const;
 
@@ -17,21 +14,12 @@ function daysAgo(days: number): Date {
 }
 
 /**
- * Räumt wachsende Tabellen auf, damit die SQLite-DB über lange Festwochen
- * hinweg performant bleibt: SyncJournal, ChatMessages, ActionLogs,
- * DiagnosticRuns und abgelaufene IdempotencyKeys.
+ * Raeumt rein technische/temporaere Tabellen auf (ChatMessages, DiagnosticRuns,
+ * abgelaufene IdempotencyKeys, abgelaufene RevokedSessions und abgelaufene AuthAttempts).
+ * Revisions- & Buchungsdaten (ActionLog, Payment, Order, RegisterPeriod) werden NIEMALS automatisch geloescht.
  */
 export async function runDataRetentionCleanup(): Promise<Record<string, number>> {
   const deleted: Record<string, number> = {};
-
-  try {
-    const sj = await prisma.syncJournal.deleteMany({
-      where: { createdAt: { lt: daysAgo(RETENTION.syncJournalDays) } },
-    });
-    deleted.syncJournal = sj.count;
-  } catch (e) {
-    console.warn('[CLEANUP] SyncJournal:', e instanceof Error ? e.message : e);
-  }
 
   try {
     const cm = await prisma.chatMessage.deleteMany({
@@ -40,15 +28,6 @@ export async function runDataRetentionCleanup(): Promise<Record<string, number>>
     deleted.chatMessage = cm.count;
   } catch (e) {
     console.warn('[CLEANUP] ChatMessage:', e instanceof Error ? e.message : e);
-  }
-
-  try {
-    const al = await prisma.actionLog.deleteMany({
-      where: { createdAt: { lt: daysAgo(RETENTION.actionLogDays) } },
-    });
-    deleted.actionLog = al.count;
-  } catch (e) {
-    console.warn('[CLEANUP] ActionLog:', e instanceof Error ? e.message : e);
   }
 
   try {
@@ -62,31 +41,54 @@ export async function runDataRetentionCleanup(): Promise<Record<string, number>>
 
   try {
     const ik = await prisma.idempotencyKey.deleteMany({
-      where: { createdAt: { lt: new Date(Date.now() - RETENTION.idempotencyKeyHours * 60 * 60 * 1000) } },
+      where: {
+        createdAt: { lt: new Date(Date.now() - RETENTION.idempotencyKeyHours * 60 * 60 * 1000) },
+      },
     });
     deleted.idempotencyKey = ik.count;
   } catch (e) {
     console.warn('[CLEANUP] IdempotencyKey:', e instanceof Error ? e.message : e);
   }
 
+  try {
+    const rs = await prisma.revokedSession.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    });
+    deleted.revokedSession = rs.count;
+  } catch (e) {
+    console.warn('[CLEANUP] RevokedSession:', e instanceof Error ? e.message : e);
+  }
+
+  try {
+    const aa = await prisma.authAttempt.deleteMany({
+      where: {
+        updatedAt: { lt: daysAgo(2) },
+        OR: [{ lockUntil: null }, { lockUntil: { lt: new Date() } }],
+      },
+    });
+    deleted.authAttempt = aa.count;
+  } catch (e) {
+    console.warn('[CLEANUP] AuthAttempt:', e instanceof Error ? e.message : e);
+  }
+
+  deleted.memoryRateLimits = pruneRateLimitStore();
+
   return deleted;
 }
 
 export function startCleanupScheduler(): void {
   if (timer) return;
-  console.log('[CLEANUP] Daten-Retention-Scheduler aktiv (täglich, 03:00 Uhr + Startlauf).');
+  console.log('[CLEANUP] Daten-Retention-Scheduler aktiv (täglich 03:00 Uhr + Startlauf).');
 
-  // Erster Lauf kurz nach dem Start
   setTimeout(() => {
     runDataRetentionCleanup()
       .then((d) => {
         const total = Object.values(d).reduce((s, n) => s + n, 0);
-        if (total > 0) console.log(`[CLEANUP] ${total} alte Datensätze entfernt.`);
+        if (total > 0) console.log(`[CLEANUP] ${total} abgelaufene technische Datensätze entfernt.`);
       })
       .catch(() => {});
   }, 20000);
 
-  // Stündlich prüfen; der eigentliche Lauf erfolgt einmal pro Tag
   let lastRunDay = new Date().getDate();
   timer = setInterval(() => {
     const today = new Date().getDate();
@@ -95,4 +97,5 @@ export function startCleanupScheduler(): void {
       runDataRetentionCleanup().catch(() => {});
     }
   }, 60 * 60 * 1000);
+  timer.unref?.();
 }

@@ -89,8 +89,7 @@ export async function checkAndTriggerLowStockAlert(
           await networkSpooler.spoolRaw(
             printer.ipAddress,
             printer.port || 9100,
-            escpos,
-            `low-stock-alert-${productId}`
+            escpos
           );
 
           printDispatched = true;

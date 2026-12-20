@@ -4,6 +4,9 @@ import { requireApiAuth } from '@/lib/api-guard';
 import { logSystemActionSafe } from '@/lib/action-logger';
 
 export async function GET(req: Request) {
+  const auth = await requireApiAuth(req);
+  if (!auth.ok) return auth.response;
+
   try {
     const config = await prisma.eventConfig.findUnique({
       where: { id: 'default' },
@@ -20,7 +23,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'KITCHEN']);
   if (!auth.ok) return auth.response;
 
   try {

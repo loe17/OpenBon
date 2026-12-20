@@ -35,22 +35,38 @@ export async function POST(req: Request) {
       }));
       return NextResponse.json({ success: true, soll, ist: countedQuantity, diff, unit: updated });
     }
-    const product = await prisma.product.findUnique({ where: { id: productId! } });
-    if (!product) return NextResponse.json({ error: 'Artikel nicht gefunden.' }, { status: 404 });
-    const soll = product.stockQuantity;
-    const diff = countedQuantity - soll;
-    const updated = await prisma.product.update({
+    const product = await prisma.product.findUnique({
       where: { id: productId! },
-      data: { stockQuantity: Math.trunc(countedQuantity) },
+      include: { stockItem: true },
+    });
+    if (!product) return NextResponse.json({ error: 'Artikel nicht gefunden.' }, { status: 404 });
+    const soll = product.stockItem?.currentQuantity ?? product.stockQuantity;
+    const countedInt = Math.max(0, Math.trunc(countedQuantity));
+    const diff = countedInt - soll;
+    const updated = await prisma.$transaction(async (tx) => {
+      const prod = await tx.product.update({
+        where: { id: productId! },
+        data: {
+          stockQuantity: countedInt,
+          isSoldOut: countedInt === 0 ? true : false,
+        },
+      });
+      if (product.stockItem) {
+        await tx.stockItem.update({
+          where: { id: product.stockItem.id },
+          data: { currentQuantity: countedInt },
+        });
+      }
+      return prod;
     });
     await logSystemActionSafe(() => ({
       action: 'STOCK_COUNTED',
       category: 'SYSTEM',
       actor: auth.session.waiterName || 'Admin',
-      details: `Inventur ${product.name}: Soll ${soll}, Ist ${countedQuantity}, Diff ${diff}. ${note || ''}`.trim(),
-      metadata: { productId, soll, ist: countedQuantity, diff },
+      details: `Inventur ${product.name}: Soll ${soll}, Ist ${countedInt}, Diff ${diff}. ${note || ''}`.trim(),
+      metadata: { productId, soll, ist: countedInt, diff },
     }));
-    return NextResponse.json({ success: true, soll, ist: countedQuantity, diff, product: updated });
+    return NextResponse.json({ success: true, soll, ist: countedInt, diff, product: updated });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

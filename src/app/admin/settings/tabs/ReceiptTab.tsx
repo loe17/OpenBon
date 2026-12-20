@@ -33,6 +33,7 @@ import {
   Link2,
 } from 'lucide-react';
 import type { EventConfigDTO } from '@/types/domain';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 
 interface ReceiptTabProps {
   config: EventConfigDTO;
@@ -141,6 +142,7 @@ function FontSizeSlider({
 }
 
 export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
+  const { confirm } = useConfirm();
   const [preview, setPreview] = useState<PreviewKind>('FOOD');
   const [paperWidth, setPaperWidth] = useState<80 | 58>(80);
 
@@ -306,7 +308,14 @@ export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
   };
 
   const handleDeleteMenu = async () => {
-    if (!confirm('Möchtest du die hinterlegte Speisekarte wirklich löschen?')) return;
+    const ok = await confirm({
+      title: 'Speisekarte löschen?',
+      message: 'Möchtest du die hinterlegte Speisekarte wirklich entfernen?',
+      confirmText: 'Löschen',
+      cancelText: 'Abbrechen',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       const res = await fetch('/api/bridge/menu-upload', { method: 'DELETE' });
       if (res.ok) {
@@ -609,10 +618,8 @@ export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
       }
 
       if (config.receiptShowTse !== false) {
-        footerLines.push(center('TSE-Signatur (KassenSichV)'));
-        footerLines.push(center('TSE-01-OK-9842A7BC34F2'));
-        footerLines.push(row('Start: 24.08. 19:42:01', 'Ende: 19:42:15'));
-        footerLines.push(center('Seriennr: TSE-SANDBOX-849204'));
+        footerLines.push(center('Vereinsbeleg (ohne TSE)'));
+        footerLines.push(center('Pruef-ID: OB-01-9842A7BC'));
         footerLines.push(LINE);
       }
 
@@ -1166,8 +1173,8 @@ export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
                 }
               />
               <Toggle
-                label="TSE-Signatur"
-                hint="Bei Kassenpflicht vorgeschrieben."
+                label="Beleg-Prüfnummer drucken"
+                hint="Druckt die interne Beleg-Prüfnummer im Fußbereich."
                 value={config.receiptShowTse !== false}
                 onToggle={() => onChange({ receiptShowTse: !(config.receiptShowTse !== false) })}
               />
@@ -1181,7 +1188,7 @@ export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
               <div className="flex items-center gap-3">
                 <Smartphone className="w-5 h-5 text-indigo-400" />
                 <div>
-                  <h3 className="font-bold text-base text-white">Digitaler E-Bon (§ 33 KassenSichV)</h3>
+                  <h3 className="font-bold text-base text-white">Digitaler E-Bon (QR-Beleg)</h3>
                   <p className="text-xs text-slate-400">Papierloser Belegabruf über QR-Code auf Smartphone</p>
                 </div>
               </div>
@@ -1659,7 +1666,7 @@ export function ReceiptTab({ config, onChange, printers }: ReceiptTabProps) {
                   <div className="bg-white text-slate-950 rounded-2xl p-4 shadow-inner space-y-3 text-left">
                     <div className="text-center border-b border-slate-200 pb-2">
                       <div className="font-black text-sm text-slate-950 uppercase">{config.name || 'Vereinsfest 2026'}</div>
-                      <div className="text-[10px] text-slate-500">Digitaler Kassenbeleg (§ 33 KassenSichV)</div>
+                      <div className="text-[10px] text-slate-500">Digitaler Vereinsbeleg</div>
                     </div>
 
                     <div className="flex justify-between items-center text-[10px] font-mono text-slate-600">

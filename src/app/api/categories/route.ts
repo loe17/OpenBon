@@ -4,24 +4,29 @@ import prisma from '@/lib/db';
 import { requireApiAuth } from '@/lib/api-guard';
 
 export async function GET(req: Request) {
-  const auth = await requireApiAuth(req);
-  if (!auth.ok) return auth.response;
+  const { getVerifiedSessionFromRequest } = await import('@/lib/auth-session');
+  const session = await getVerifiedSessionFromRequest(req);
 
   try {
     const categories = await prisma.productCategory.findMany({
       orderBy: { sortIndex: 'asc' },
       include: {
         products: {
-          where: { status: { not: 'HIDDEN' } },
+          where: session ? { status: { not: 'HIDDEN' } } : { status: 'ACTIVE' },
           orderBy: { sortIndex: 'asc' },
-          include: {
-            variants: { orderBy: { sortIndex: 'asc' } },
-            options: { orderBy: { sortIndex: 'asc' } },
-            stockItem: true,
-            printGroup: {
-              include: { printer: true },
-            },
-          },
+          include: session
+            ? {
+                variants: { orderBy: { sortIndex: 'asc' } },
+                options: { orderBy: { sortIndex: 'asc' } },
+                stockItem: true,
+                printGroup: {
+                  include: { printer: true },
+                },
+              }
+            : {
+                variants: { orderBy: { sortIndex: 'asc' } },
+                options: { orderBy: { sortIndex: 'asc' } },
+              },
         },
       },
     });

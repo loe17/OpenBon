@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     const [payments, orders, products, categories, config] = await Promise.all([
       prisma.payment.findMany({
         where: { isCancelled: false, isTraining: false, createdAt: { gte: since } },
-        include: { table: true },
+        include: { table: true, items: { include: { orderItem: { select: { productId: true } } } } },
       }),
       prisma.order.findMany({
         where: { status: { not: 'CANCELLED' }, isTraining: false, createdAt: { gte: since } },
@@ -52,8 +52,10 @@ export async function GET(req: Request) {
     let totalCash = 0;
     let totalCardSumUp = 0;
     let totalCardVrPay = 0;
+    let totalCardSparkasse = 0;
     let totalCardTerminal = 0;
     let totalCardAll = 0;
+    let totalToken = 0;
     let totalStaff = 0;
     let totalDepositCharged = 0;
     let totalDepositReturned = 0;
@@ -76,18 +78,25 @@ export async function GET(req: Request) {
       }
     >();
 
-    for (const p of payments) {
-      totalGross += p.totalGrossCents;
-      totalNet += p.totalNetCents;
-      totalTax19 += p.totalTaxCents || 0;
-      totalDepositCharged += p.totalDepositCents;
-      totalDepositReturned += p.returnDepositCents;
-      totalTips += p.tipAmountCents;
-      totalDiscounts += p.discountAmountCents;
-      totalSurcharges += p.surchargeAmountCents || 0;
+    const isSystemVirtualWaiter = (name: string) =>
+      /^(Gast\s*\(|Terminal\s+Kiosk|SB-Terminal|Kiosk)/i.test(name.trim());
 
+    for (const p of payments) {
       const method = p.paymentMethod || 'CASH';
-      if (method === 'CASH') {
+      const isNonPaid = method.startsWith('NON_PAID') || method === 'VOID_UNPAID' || method === 'DISCOUNT';
+      if (!isNonPaid) {
+        totalGross += p.totalGrossCents;
+        totalNet += p.totalNetCents;
+        totalTax19 += p.taxAmount19Cents || 0;
+        totalTax7 += p.taxAmount7Cents || 0;
+        totalDepositCharged += p.totalDepositCents;
+        totalDepositReturned += p.returnDepositCents;
+        totalTips += p.tipAmountCents;
+        totalDiscounts += p.discountAmountCents;
+        totalSurcharges += p.surchargeAmountCents || 0;
+      }
+
+      if (method === 'CASH' || method === 'CASH_REFUND') {
         totalCash += p.totalGrossCents;
       } else if (method === 'CARD_SUMUP') {
         totalCardSumUp += p.totalGrossCents;
@@ -95,15 +104,21 @@ export async function GET(req: Request) {
       } else if (method === 'CARD_VRPAY') {
         totalCardVrPay += p.totalGrossCents;
         totalCardAll += p.totalGrossCents;
+      } else if (method === 'CARD_SPARKASSE') {
+        totalCardSparkasse += p.totalGrossCents;
+        totalCardAll += p.totalGrossCents;
       } else if (method === 'CARD_TERMINAL' || method.startsWith('CARD')) {
         totalCardTerminal += p.totalGrossCents;
         totalCardAll += p.totalGrossCents;
-      } else if (method.startsWith('NON_PAID')) {
+      } else if (method === 'TOKEN') {
+        totalToken += p.totalGrossCents;
+      } else if (isNonPaid) {
         totalStaff += p.totalGrossCents;
       }
 
-      // Waiter breakdown
+      // Waiter breakdown (Gast-/Kiosk-Pseudonamen nicht als Personal werten)
       const wName = p.waiterName || 'Unbekannt';
+      if (isSystemVirtualWaiter(wName)) continue;
       if (!waiterMap.has(wName)) {
         waiterMap.set(wName, {
           waiterName: wName,
@@ -119,46 +134,32 @@ export async function GET(req: Request) {
       }
 
       const w = waiterMap.get(wName)!;
-      w.transactionCount++;
-      w.totalGross += p.totalGrossCents;
-      w.tips += p.tipAmountCents;
-      w.depositReturned += p.returnDepositCents;
+      if (!isNonPaid) {
+        w.transactionCount++;
+        w.totalGross += p.totalGrossCents;
+        w.tips += p.tipAmountCents;
+        w.depositReturned += p.returnDepositCents;
 
-      if (new Date(p.createdAt) >= oneHourAgo) {
-        w.ordersLastHour++;
-        w.salesLastHour += p.totalGrossCents;
-      }
+        if (new Date(p.createdAt) >= oneHourAgo) {
+          w.ordersLastHour++;
+          w.salesLastHour += p.totalGrossCents;
+        }
 
-      if (method === 'CASH') {
-        w.cashGross += p.totalGrossCents;
-      } else if (method.startsWith('CARD')) {
-        w.cardGross += p.totalGrossCents;
+        if (method === 'CASH' || method === 'CASH_REFUND') {
+          w.cashGross += p.totalGrossCents;
+        } else if (method.startsWith('CARD')) {
+          w.cardGross += p.totalGrossCents;
+        }
       }
     }
 
-    // Waiter aus WaiterProfile & Orders erfassen
+    // Aktive Kellner-Profile ergaenzen (ohne Gast-/Kiosk-Pseudonamen)
     try {
       const waiterProfiles = await prisma.waiterProfile.findMany({ where: { isActive: true } });
       for (const wp of waiterProfiles) {
-        if (!waiterMap.has(wp.name)) {
+        if (!isSystemVirtualWaiter(wp.name) && !waiterMap.has(wp.name)) {
           waiterMap.set(wp.name, {
             waiterName: wp.name,
-            totalGross: 0,
-            cashGross: 0,
-            cardGross: 0,
-            tips: 0,
-            depositReturned: 0,
-            transactionCount: 0,
-            ordersLastHour: 0,
-            salesLastHour: 0,
-          });
-        }
-      }
-
-      for (const ord of orders) {
-        if (ord.waiterName && !waiterMap.has(ord.waiterName)) {
-          waiterMap.set(ord.waiterName, {
-            waiterName: ord.waiterName,
             totalGross: 0,
             cashGross: 0,
             cardGross: 0,
@@ -203,44 +204,63 @@ export async function GET(req: Request) {
 
     const topProducts = Array.from(productStats.values()).sort((a, b) => b.quantity - a.quantity);
 
-    // Hourly Sales & Forecast Analysis (Lib in Euro -> /100 Brücke)
-    const forecastOrders = orders.map((o: any) => ({
+    // Hourly Sales & Forecast Analysis (reine Int-Cent-Uebergabe!)
+    const forecastOrders = orders.map((o) => ({
       ...o,
-      items: (o.items || []).map((i: any) => ({ ...i, unitPriceCents: i.unitPriceCents, deposit: (i.depositCents ?? 0) / 100 })),
+      items: (o.items || []).map((i) => ({
+        quantity: i.quantity,
+        unitPriceCents: i.unitPriceCents,
+        depositCents: i.depositCents ?? 0,
+        isCancelled: i.isCancelled,
+      })),
     }));
-    const hourlySales = computeHourlySales(forecastOrders as any);
-    const forecast = computeForecast(hourlySales, totalGross / 100, [], products);
+    const hourlySales = computeHourlySales(forecastOrders);
+    const forecast = computeForecast(hourlySales, totalGross, [], products);
 
-    // Category Breakdown (Linear in O(N) aus OrderItems)
+    // Category Breakdown: exakt auf Basis bezahlter PaymentItems (Summe <= 100%)
     const productCategoryMap = new Map<string, string>();
+    const productNameCategoryMap = new Map<string, string>();
     for (const p of products) {
       productCategoryMap.set(p.id, p.categoryId);
+      productNameCategoryMap.set(p.name.toLowerCase(), p.categoryId);
     }
 
-    const catRevenueMap = new Map<string, { revenue: number; count: number }>();
-    for (const ord of orders) {
-      for (const item of ord.items) {
-        if (item.isCancelled) continue;
-        const catId = productCategoryMap.get(item.productId) || 'uncategorized';
+    const catRevenueMap = new Map<string, { revenueCents: number; count: number }>();
+    let totalCategorizedCents = 0;
+    for (const pay of payments) {
+      const m = pay.paymentMethod || 'CASH';
+      if (m.startsWith('NON_PAID') || m === 'VOID_UNPAID' || m === 'DISCOUNT') continue;
+      for (const pi of pay.items || []) {
+        const pid = (pi as { orderItem?: { productId?: string } | null }).orderItem?.productId;
+        const catId =
+          (pid ? productCategoryMap.get(pid) : undefined) ||
+          productNameCategoryMap.get((pi.productName || '').toLowerCase()) ||
+          'uncategorized';
         if (!catRevenueMap.has(catId)) {
-          catRevenueMap.set(catId, { revenue: 0, count: 0 });
+          catRevenueMap.set(catId, { revenueCents: 0, count: 0 });
         }
         const st = catRevenueMap.get(catId)!;
-        st.revenue += ((item.unitPriceCents + (item.depositCents || 0)) * item.quantity) / 100;
-        st.count += item.quantity;
+        const lineCents = (pi.unitPriceCents + (pi.depositCents || 0)) * pi.quantity;
+        st.revenueCents += lineCents;
+        st.count += pi.quantity;
+        totalCategorizedCents += lineCents;
       }
     }
 
-    const totalGrossEuro = totalGross / 100;
     const categoryBreakdown = categories.map((c) => {
-      const stats = catRevenueMap.get(c.id) || { revenue: 0, count: 0 };
+      const stats = catRevenueMap.get(c.id) || { revenueCents: 0, count: 0 };
+      const pct =
+        totalCategorizedCents > 0
+          ? Math.min(100, Math.max(0, Math.round((stats.revenueCents / totalCategorizedCents) * 1000) / 10))
+          : 0;
       return {
         id: c.id,
         name: c.name,
         color: c.color || '#3b82f6',
-        revenue: Math.round(stats.revenue * 100) / 100,
+        revenueCents: stats.revenueCents,
+        revenue: stats.revenueCents / 100,
         count: stats.count,
-        percent: totalGrossEuro > 0 ? Math.round((stats.revenue / totalGrossEuro) * 1000) / 10 : 0,
+        percent: pct,
       };
     });
 
@@ -249,7 +269,9 @@ export async function GET(req: Request) {
       cardAll: { amount: totalCardAll / 100, percent: totalGross > 0 ? Math.round((totalCardAll / totalGross) * 100) : 0 },
       cardSumUp: totalCardSumUp / 100,
       cardVrPay: totalCardVrPay / 100,
+      cardSparkasse: totalCardSparkasse / 100,
       cardTerminal: totalCardTerminal / 100,
+      token: totalToken / 100,
       staff: totalStaff / 100,
       discounts: totalDiscounts / 100,
       surcharges: totalSurcharges / 100,
@@ -309,41 +331,54 @@ export async function GET(req: Request) {
     };
 
     if (format === 'csv') {
+      const csvSafe = (val: string | number) => {
+        const s = String(val ?? '').replace(/[\r\n;]+/g, ' ').trim();
+        return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      };
+      const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
+      const eurNum = (val: number) => val.toFixed(2).replace('.', ',');
+
       const csvLines: string[] = [];
-      csvLines.push('OpenBon Kassenabschluss & Z-Bon Bericht');
+      csvLines.push('OpenBon Kassenbericht (Vereins- & Festbetrieb)');
       csvLines.push(`Export-Datum;${new Date().toLocaleString('de-DE')}`);
+      csvLines.push(`Zeitraum;Letzte ${days} Tage`);
       csvLines.push('');
       csvLines.push('KENNZAHL;WERT');
-      csvLines.push(`Gesamtumsatz Brutto;${(totalGross / 100).toFixed(2)} EUR`);
-      csvLines.push(`Gesamtumsatz Netto;${(totalNet / 100).toFixed(2)} EUR`);
-      csvLines.push(`MwSt 19%;${(totalTax19 / 100).toFixed(2)} EUR`);
-      csvLines.push(`Bargeld (Ist);${(totalCash / 100).toFixed(2)} EUR`);
-      csvLines.push(`Kartenzahlung (Gesamt);${(totalCardAll / 100).toFixed(2)} EUR`);
-      csvLines.push(`- davon SumUp;${(totalCardSumUp / 100).toFixed(2)} EUR`);
-      csvLines.push(`- davon VR-Pay Me;${(totalCardVrPay / 100).toFixed(2)} EUR`);
-      csvLines.push(`- davon EC-Terminal;${(totalCardTerminal / 100).toFixed(2)} EUR`);
-      csvLines.push(`Aufschlaege (Pauschalen / %);${(totalSurcharges / 100).toFixed(2)} EUR`);
-      csvLines.push(`Personal / Bewirtung;${(totalStaff / 100).toFixed(2)} EUR`);
-      csvLines.push(`Ausgezahlter Rueckpfand;${(totalDepositReturned / 100).toFixed(2)} EUR`);
-      csvLines.push(`Erhaltenes Kellner-Trinkgeld;${(totalTips / 100).toFixed(2)} EUR`);
+      csvLines.push(`Gesamtumsatz Brutto;${eur(totalGross)} EUR`);
+      csvLines.push(`Gesamtumsatz Netto;${eur(totalNet)} EUR`);
+      csvLines.push(`MwSt 19%;${eur(totalTax19)} EUR`);
+      csvLines.push(`MwSt 7%;${eur(totalTax7)} EUR`);
+      csvLines.push(`Bargeld (inkl. Erstattungen);${eur(totalCash)} EUR`);
+      csvLines.push(`Kartenzahlung (Gesamt);${eur(totalCardAll)} EUR`);
+      csvLines.push(`- davon SumUp;${eur(totalCardSumUp)} EUR`);
+      csvLines.push(`- davon VR-Pay Me;${eur(totalCardVrPay)} EUR`);
+      csvLines.push(`- davon Sparkasse S-POS;${eur(totalCardSparkasse)} EUR`);
+      csvLines.push(`- davon EC-Terminal (ZVT);${eur(totalCardTerminal)} EUR`);
+      csvLines.push(`Wertmarken;${eur(totalToken)} EUR`);
+      csvLines.push(`Aufschlaege;${eur(totalSurcharges)} EUR`);
+      csvLines.push(`Personal / Bewirtung / Rabatt;${eur(totalStaff)} EUR`);
+      csvLines.push(`Ausgezahlter Rueckpfand;${eur(totalDepositReturned)} EUR`);
+      csvLines.push(`Erhaltenes Kellner-Trinkgeld;${eur(totalTips)} EUR`);
       csvLines.push(`Anzahl Belege;${payments.length}`);
       csvLines.push('');
       csvLines.push('RANG;KELLNER;GESAMT-UMSATZ;LETZTE STUNDE;BAR-UMSATZ;KARTEN-UMSATZ;TRINKGELD;BELEGE');
       for (const w of rankedWaiters) {
         csvLines.push(
-          `#${w.rank};${w.waiterName};${w.totalGross.toFixed(2)};${w.salesLastHour.toFixed(2)} (${w.ordersLastHour} Bons);${w.cashGross.toFixed(2)};${w.cardGross.toFixed(2)};${w.tips.toFixed(2)};${w.transactionCount}`
+          `#${w.rank};${csvSafe(w.waiterName)};${eurNum(w.totalGross)};${eurNum(w.salesLastHour)} (${w.ordersLastHour} Bons);${eurNum(w.cashGross)};${eurNum(w.cardGross)};${eurNum(w.tips)};${w.transactionCount}`
         );
       }
       csvLines.push('');
       csvLines.push('ARTIKEL;MENGE;UMSATZ BRUTTO');
       for (const p of topProducts) {
-        csvLines.push(`${p.name};${p.quantity};${p.revenue.toFixed(2)}`);
+        csvLines.push(`${csvSafe(p.name)};${p.quantity};${eurNum(p.revenue)}`);
       }
 
-      return new Response(csvLines.join('\n'), {
+      // UTF-8 BOM fuer problemlose Umlaute in Microsoft Excel (DE)
+      const bom = '\uFEFF';
+      return new Response(bom + csvLines.join('\r\n'), {
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="OpenBon_Z-Bon_${new Date().toISOString().slice(0, 10)}.csv"`,
+          'Content-Disposition': `attachment; filename="OpenBon_Bericht_${new Date().toISOString().slice(0, 10)}.csv"`,
         },
       });
     }

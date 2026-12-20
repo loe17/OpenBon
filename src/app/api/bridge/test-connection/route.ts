@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/db';
 import { isExternalBridgeUrl } from '@/lib/webhosting-push';
+import { requireApiAuth } from '@/lib/api-guard';
 
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, any>;
     const config = await prisma.eventConfig.findFirst();

@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
+import crypto from 'crypto';
 import JSZip from 'jszip';
 import fs from 'fs';
 import path from 'path';
 import prisma from '@/lib/db';
+import { requireApiAuth } from '@/lib/api-guard';
 import {
   generateIndexPhp,
   generateApiPhp,
@@ -11,14 +13,17 @@ import {
 } from '@/lib/webhosting-bridge-template';
 
 export async function GET(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const config = await prisma.eventConfig.findFirst();
 
     const syncToken =
       searchParams.get('token')?.trim() ||
-      (config as any)?.webhostingSyncToken ||
-      'OB-SYNC-' + Math.random().toString(36).substring(2, 12).toUpperCase();
+      config?.webhostingSyncToken ||
+      'OB-SYNC-' + crypto.randomBytes(16).toString('hex').toUpperCase();
 
     const baseUrl =
       searchParams.get('baseUrl')?.trim() ||
@@ -30,13 +35,11 @@ export async function GET(req: Request) {
       config?.name ||
       'Vereinsfest';
 
-    if (config) {
-      const updates: Record<string, any> = {};
-      if (baseUrl && baseUrl !== config.baseUrl) updates.baseUrl = baseUrl;
-      if (syncToken && syncToken !== (config as any).webhostingSyncToken) updates.webhostingSyncToken = syncToken;
-      if (Object.keys(updates).length > 0) {
-        await prisma.eventConfig.update({ where: { id: config.id }, data: updates }).catch(() => {});
-      }
+    // Hinweis: GET darf keine Konfiguration still mutieren; nur fehlendes Erst-Token persistieren
+    if (config && !config.webhostingSyncToken) {
+      await prisma.eventConfig
+        .update({ where: { id: config.id }, data: { webhostingSyncToken: syncToken } })
+        .catch(() => {});
     }
 
     const zip = new JSZip();

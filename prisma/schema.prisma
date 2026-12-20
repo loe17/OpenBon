@@ -31,7 +31,6 @@ model EventConfig {
   enableNfcWaiter             Boolean @default(true)
   enableNfcPos                Boolean @default(true)
   enableGuestSelfOrder        Boolean @default(false) // Standardmäßig deaktiviert
-  enableGuestFacingDisplay    Boolean @default(false) // Deprecated - In UI und Anwendung entfernt
   enableKioskMode             Boolean @default(false)
   // Startseite verlangt eine PIN-Anmeldung, bevor eine Station gewaehlt werden kann
   lockStartScreen             Boolean @default(true)
@@ -92,22 +91,17 @@ model EventConfig {
   taxNumber                     String?
   vatId                         String?
 
-  // Kartenzahlungs-IDs & Provider-Konfiguration
-  activeCardProvider  String  @default("SUMUP") // SUMUP, VRPAY, SPARKASSE, ZETTLE, STRIPE, ZVT
+  // Kartenzahlungs-IDs & Provider-Konfiguration (ZVT-over-IP, SumUp, VR Pay:Me, Sparkasse S-POS)
+  activeCardProvider  String  @default("SUMUP") // SUMUP, VRPAY, SPARKASSE, ZVT
   cardSumupEnabled    Boolean @default(false)
   cardVrPayEnabled    Boolean @default(false)
   cardSparkasseEnabled Boolean @default(false)
   cardZvtEnabled      Boolean @default(false)
-  cardStripeEnabled   Boolean @default(false)
-  cardZettleEnabled   Boolean @default(false)
   sumupMerchantCode   String?
   sumupAppId          String?
   vrPayApiKey         String?
   vrPayTerminalId     String?
   sparkasseMerchantId String? // S-POS Haendler-/Filial-ID
-  stripeSecretKey     String?
-  stripePublishableKey String?
-  stripeLocationId    String?
   zvtHost             String? // ZVT-over-IP Terminal (Sparkasse / klassisches EC-Terminal)
   zvtPort             Int     @default(20007)
   zvtPassword         String  @default("000000")
@@ -115,28 +109,23 @@ model EventConfig {
   webhostingSyncToken String? // Geheimer Abgleichsschlüssel für Webhosting-Brücke
   initialPinSet       Boolean @default(false)
 
-  // Fiskalisierung & DATEV
-  tseProvider           String  @default("NONE") // NONE, SWISSBIT_USB, FISKALTRUST_CLOUD
+  // Optionale Fiskal-Metadaten & DATEV (ohne zertifizierte TSE)
+  tseProvider           String  @default("NONE") // NONE (Standard, ohne zertifizierte TSE)
   tseSerialNumber       String?
   datevConsultantNumber String?
   datevClientNumber     String?
   datevCashAccount      String  @default("1000")
 
-  // Hochverfuegbarkeit & Lizenz & Sicherheit
-  sessionSecret   String? // Kryptografischer Secret-Schlüssel für signierte JWT-Session-Cookies
-  haSyncSecret    String? // M5.1: kein Default mehr - Einzelknoten erzeugt starkes Secret beim Start, Dual-Knoten pairen
-  licenseKey      String   @default("OPENBON-COMMUNITY-FREE")
-  haRole          String   @default("STANDALONE") // STANDALONE, PRIMARY, STANDBY
-  haPartnerUrl    String?
-  haAutoFailover  Boolean  @default(false)
-  haAutoFailback  Boolean  @default(true)
-  aisles             String?  @default("[]")
-  tablePlanLandmarks String?  @default("[]")
-  tokenSequence   Int      @default(1)
-  invoiceSequence Int      @default(1)
-  orderSequence   Int      @default(1)
-  updatedAt       DateTime @updatedAt
-  createdAt       DateTime @default(now())
+  // Sicherheit & Betrieb (Datensicherung via Litestream & Auto-Backup)
+  sessionSecret        String? // Kryptografischer Secret-Schlüssel für signierte JWT-Session-Cookies
+  receiptSigningSecret String? // Persistenter HMAC-Schlüssel für E-Bon- & Z-Bon-Signaturen
+  aisles               String? @default("[]")
+  tablePlanLandmarks   String? @default("[]")
+  tokenSequence        Int     @default(1)
+  invoiceSequence      Int     @default(1)
+  orderSequence        Int     @default(1)
+  updatedAt            DateTime @updatedAt
+  createdAt            DateTime @default(now())
 }
 
 model TipProfile {
@@ -591,7 +580,7 @@ model Device {
 // Kassenperiode: wird durch den Z-Bon (Tagesabschluss) geschlossen
 model RegisterPeriod {
   id               String         @id @default(cuid())
-  periodNumber     Int
+  periodNumber     Int            @unique
   openedAt         DateTime       @default(now())
   closedAt         DateTime?
   status           String         @default("OPEN") // OPEN, CLOSED
@@ -642,13 +631,30 @@ model DiagnosticRun {
   createdAt    DateTime @default(now())
 }
 
-model SyncJournal {
-  id         Int      @id @default(autoincrement())
-  entityType String // ORDER, PAYMENT, PRODUCT, TABLE, etc.
-  entityId   String
-  operation  String // INSERT, UPDATE, DELETE
-  payload    String // JSON Snapshot
-  createdAt  DateTime @default(now())
+// Strukturierte, revisionssichere Schichtabrechnungen pro Bedienung
+model WaiterSettlement {
+  id                  String   @id @default(cuid())
+  waiterId            String?
+  waiterName          String
+  periodId            String?
+  isCorrection        Boolean  @default(false)
+  totalGrossCents     Int      @default(0)
+  cashGrossCents      Int      @default(0)
+  cardGrossCents      Int      @default(0)
+  cashExpectedCents   Int      @default(0)
+  cashCountedCents    Int      @default(0)
+  cashDifferenceCents Int      @default(0)
+  tipsTotalCents      Int      @default(0)
+  tipWaiterShareCents Int      @default(0)
+  tipPoolShareCents   Int      @default(0)
+  transactionCount    Int      @default(0)
+  byMethodJson        String?
+  notes               String?
+  settledBy           String   @default("Admin")
+  createdAt           DateTime @default(now())
+
+  @@index([waiterName])
+  @@index([createdAt])
 }
 
 // Schank- & Fassüberwachung (Bierfässer, Premix, Schankverlust)
@@ -751,16 +757,6 @@ model Staff {
   updatedAt DateTime @updatedAt
 }
 
-// HA-Split-Brain-Fencing: Nur der Knoten mit gueltiger Lease darf als PRIMARY schreiben
-model HaLease {
-  id        String   @id @default("primary") // immer genau ein Lease-Datensatz
-  holderId  String // Instanz-UUID des aktuellen Primaerknotens
-  holderUrl String? // Partner-Erreichbarkeit fuer Diagnose
-  expiresAt DateTime // Lease laeuft ab -> anderer Knoten darf uebernehmen
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
 // Persistente PIN-Sperrversuche (ueberlebt Serverneustart)
 model AuthAttempt {
   key          String    @id // z. B. "192.168.1.50:POS"
@@ -782,7 +778,7 @@ model RevokedSession {
 // Payment-Sessions zur Abwicklung von App-to-App-, Webhook- und Terminal-Kartenzahlungen
 model PaymentSession {
   id                String    @id @default(cuid())
-  provider          String    // VR_PAYME, SPARKASSE_SPOS, SUMUP, ZETTLE, STRIPE, ZVT
+  provider          String    // VR_PAYME, SPARKASSE_SPOS, SUMUP, ZVT
   status            String    @default("PENDING") // PENDING, REPORTED_SUCCESS, SUCCESS, FAILED, CANCELLED, TIMEOUT
   amountCents       Int
   currency          String    @default("EUR")

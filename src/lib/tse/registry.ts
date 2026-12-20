@@ -51,7 +51,10 @@ export async function getTseConnector(): Promise<TseConnector> {
     try {
       const cfg = await prisma.eventConfig.findUnique({ where: { id: 'default' }, select: { tseProvider: true } });
       const db = (cfg?.tseProvider || 'NONE').toUpperCase();
-      if (db === 'MOCK' || db === 'FISKALY' || db === 'EFSTA' || db === 'SWISSBIT') name = db as TseProviderName;
+      if (db === 'MOCK' || db === 'SIMULATION') name = 'MOCK';
+      else if (db === 'FISKALY' || db === 'FISKALY_CLOUD') name = 'FISKALY';
+      else if (db === 'SWISSBIT' || db === 'SWISSBIT_USB') name = 'SWISSBIT';
+      else if (db === 'EFSTA') name = 'EFSTA';
     } catch {}
   }
   let connector: TseConnector;

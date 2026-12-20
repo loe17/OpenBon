@@ -43,10 +43,10 @@ describe('Card app deep links (Spec 4.1 - 4.3)', () => {
     expect(formatDeepLinkAmount(0)).toBe('0.00');
   });
 
-  it('should build the SumUp affiliate scheme with amount, currency and callback', () => {
+  it('should build the SumUp merchant scheme with amount, currency and callback', () => {
     const link = buildSumUpDeepLink(ctx, { affiliateKey: 'AFF-123' });
 
-    expect(link.startsWith('sumupaffiliate://pay/v0.1?')).toBe(true);
+    expect(link.startsWith('sumupmerchant://pay/1.0?')).toBe(true);
     expect(link).toContain('affiliate-key=AFF-123');
     expect(link).toContain('amount=12.50');
     expect(link).toContain('currency=EUR');
@@ -57,7 +57,7 @@ describe('Card app deep links (Spec 4.1 - 4.3)', () => {
   it('should build the VR-Pay Me intent with the merchant terminal id', () => {
     const link = buildVrPayDeepLink(ctx, { terminalId: 'VR-889' });
 
-    expect(link.startsWith('vrpayme://pay?')).toBe(true);
+    expect(link.startsWith('vrpayme://payment?')).toBe(true);
     expect(link).toContain('terminalId=VR-889');
     expect(link).toContain('reference=ord-4711');
   });
@@ -65,7 +65,7 @@ describe('Card app deep links (Spec 4.1 - 4.3)', () => {
   it('should build the Sparkasse S-POS link', () => {
     const link = buildSparkasseDeepLink(ctx, { merchantId: 'SPK-4711' });
 
-    expect(link.startsWith('spos://payment?')).toBe(true);
+    expect(link.startsWith('spos://pay?')).toBe(true);
     expect(link).toContain('merchantId=SPK-4711');
     expect(link).toContain('receiptId=ord-4711');
   });
@@ -91,7 +91,7 @@ describe('Card app deep links (Spec 4.1 - 4.3)', () => {
       vrPayTerminalId: 'V',
       sparkasseMerchantId: 'S',
     };
-    expect(buildDeepLinkFor('sumup', ctx, config)).toContain('sumupaffiliate://');
+    expect(buildDeepLinkFor('sumup', ctx, config)).toContain('sumupmerchant://');
     expect(buildDeepLinkFor('vrpay', ctx, config)).toContain('vrpayme://');
     expect(buildDeepLinkFor('sparkasse', ctx, config)).toContain('spos://');
   });
@@ -256,15 +256,11 @@ describe('ZVT protocol (Spec 4.3.2)', () => {
         cardVrPayEnabled: 'true',
         cardSparkasseEnabled: false,
         cardZvtEnabled: true,
-        cardStripeEnabled: '0',
-        cardZettleEnabled: '1',
       });
       expect(sanitized.cardSumupEnabled).toBe(false);
       expect(sanitized.cardVrPayEnabled).toBe(true);
       expect(sanitized.cardSparkasseEnabled).toBe(false);
       expect(sanitized.cardZvtEnabled).toBe(true);
-      expect(sanitized.cardStripeEnabled).toBe(false);
-      expect(sanitized.cardZettleEnabled).toBe(true);
       expect(typeof sanitized.cardSumupEnabled).toBe('boolean');
     });
   });

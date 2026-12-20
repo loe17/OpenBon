@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+import { requireApiAuth } from '@/lib/api-guard';
 
 async function generateCerts() {
   const sslDir = path.join(process.cwd(), 'ssl');
@@ -14,11 +16,10 @@ async function generateCerts() {
     fs.mkdirSync(sslDir, { recursive: true });
   }
 
-  // 1. Root-CA Stammzertifikat erzeugen (reines CA-Zertifikat ohne serverAuth / keyEncipherment, damit Android keinen privaten Schlüssel anfordert)
   const caAttrs = [{ name: 'commonName', value: 'OpenBon Kassen-Stammzertifikat (CA)' }];
   const caPems = await selfsigned.generate(caAttrs, {
     algorithm: 'sha256',
-    days: 36500, // 100 Jahre lebenslang
+    days: 3650, // 10 Jahre Root-CA
     keySize: 2048,
     extensions: [
       { name: 'basicConstraints', cA: true, critical: true },
@@ -27,17 +28,15 @@ async function generateCerts() {
   });
 
   fs.writeFileSync(caCertPath, caPems.cert, 'utf8');
-  fs.writeFileSync(caKeyPath, caPems.private, 'utf8');
+  fs.writeFileSync(caKeyPath, caPems.private, { encoding: 'utf8', mode: 0o600 });
 
-  // 2. Server-Zertifikat erzeugen, signiert von der Root-CA
   const serverAttrs = [{ name: 'commonName', value: 'OpenBon Kasse' }];
-  const altNames: any[] = [
+  const altNames: Array<{ type: number; value?: string; ip?: string }> = [
     { type: 2, value: 'localhost' },
     { type: 2, value: 'openbon.local' },
     { type: 7, ip: '127.0.0.1' },
   ];
 
-  const os = require('os');
   const ifaces = os.networkInterfaces();
   for (const name of Object.keys(ifaces)) {
     for (const iface of ifaces[name] || []) {
@@ -49,7 +48,7 @@ async function generateCerts() {
 
   const serverPems = await selfsigned.generate(serverAttrs, {
     algorithm: 'sha256',
-    days: 36500,
+    days: 365, // <= 398 Tage (Safari/iOS & Chrome konform)
     keySize: 2048,
     ca: {
       key: caPems.private,
@@ -64,11 +63,13 @@ async function generateCerts() {
   });
 
   fs.writeFileSync(certPath, serverPems.cert, 'utf8');
-  fs.writeFileSync(keyPath, serverPems.private, 'utf8');
+  fs.writeFileSync(keyPath, serverPems.private, { encoding: 'utf8', mode: 0o600 });
   return { certPath, keyPath, caCertPath, caKeyPath };
 }
 
 export async function GET(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
   const sslDir = path.join(process.cwd(), 'ssl');
   const caCertPath = path.join(sslDir, 'ca.crt');
   const certPath = path.join(sslDir, 'server.crt');
@@ -100,7 +101,10 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST() {
+export async function POST(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const sslDir = path.join(process.cwd(), 'ssl');
     const certPath = path.join(sslDir, 'server.crt');
@@ -117,10 +121,10 @@ export async function POST() {
 
     return NextResponse.json({
       success: true,
-      message: 'Neues unbegrenztes 100-Jahre Root-CA und Server-Zertifikat erfolgreich generiert!',
-      validityDays: 36500,
+      message: 'Neues Root-CA (10 Jahre) und Browser-konformes Server-Zertifikat (365 Tage) generiert.',
+      validityDays: 365,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
 }

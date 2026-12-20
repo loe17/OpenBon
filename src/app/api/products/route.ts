@@ -26,10 +26,24 @@ interface OptionInput {
 }
 
 export async function GET(req: Request) {
-  const auth = await requireApiAuth(req);
-  if (!auth.ok) return auth.response;
+  const { getVerifiedSessionFromRequest } = await import('@/lib/auth-session');
+  const session = await getVerifiedSessionFromRequest(req);
 
   try {
+    if (!session) {
+      // Oeffentlicher Menue-Katalog fuer Gast-QR & SB-Kiosk (ohne interne Drucker-IPs)
+      const publicProducts = await prisma.product.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { sortIndex: 'asc' },
+        include: {
+          category: true,
+          variants: { orderBy: { sortIndex: 'asc' } },
+          options: { orderBy: { sortIndex: 'asc' } },
+        },
+      });
+      return NextResponse.json(publicProducts);
+    }
+
     const products = await prisma.product.findMany({
       where: { status: { not: 'HIDDEN' } },
       orderBy: { sortIndex: 'asc' },

@@ -6,7 +6,9 @@ import { NextRequest } from 'next/server';
 
 describe('OpenBon v0.4.61: Crash Prevention & Runtime Resilience', () => {
   it('should verify APP_VERSION is 0.4.61 or higher', () => {
-    expect(['0.4.61', '0.4.62', '0.4.63', '0.4.64', '0.4.65', '0.4.66', '0.4.67', '0.4.68', '0.4.69', '0.4.70', '0.4.71', '0.4.72', '0.4.73', '0.4.74', '0.4.75', '0.4.76', '0.4.77']).toContain(APP_VERSION);
+    const [maj, min, pat] = APP_VERSION.split('.').map(Number);
+    const num = maj * 10000 + min * 100 + pat;
+    expect(num).toBeGreaterThanOrEqual(461);
   });
 
   describe('Session Verification Cache & Revocation Resilience', () => {

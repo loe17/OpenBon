@@ -3,13 +3,10 @@ import type { PaymentRequest, PaymentResult, ProviderConfiguration, InitiateResu
 
 export class VrPayMeAdapter extends BasePaymentAdapter {
   type = 'VR_PAYME' as const;
-  platformNote = 'Android 13+ & iOS mit VR Smart Guide / VR-Pay:Me';
+  platformNote = 'Android 13+ & iOS mit Volksbank VR Pay:Me / VR Smart Guide';
 
   isConfigured(config: ProviderConfiguration): boolean {
-    return Boolean(
-      (config.vrPayTerminalId && config.vrPayTerminalId.trim() !== '') ||
-      (config.vrPayApiKey && config.vrPayApiKey.trim() !== '')
-    );
+    return Boolean(config.vrPayTerminalId && config.vrPayTerminalId.trim() !== '');
   }
 
   async initiatePayment(req: PaymentRequest, config: ProviderConfiguration): Promise<InitiateResult> {
@@ -17,8 +14,8 @@ export class VrPayMeAdapter extends BasePaymentAdapter {
     const successCb = buildGenericCallbackUrl(req.baseUrl, ref, 'vrpay', 'success');
     const failCb = buildGenericCallbackUrl(req.baseUrl, ref, 'vrpay', 'failed');
 
+    // WICHTIG: vrPayApiKey niemals als Klartext-Query-Parameter in Browser-Deep-Links ausliefern!
     const params: Record<string, string> = {
-      apiKey: config.vrPayApiKey || '',
       terminalId: config.vrPayTerminalId || '',
       amount: String(req.amountInCents),
       amountDecimal: formatAmountDecimal(req.amountInCents),

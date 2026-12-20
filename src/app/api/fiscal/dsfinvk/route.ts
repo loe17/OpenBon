@@ -39,36 +39,30 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'asc' },
     });
 
-    // M6.5 Ehrliche TSE-Kennzeichnung: Ohne echte, konfigurierte und
-    // implementierte TSE duerfen die Export-Spalten KEINE Suggestiv-Werte
-    // fuehren (frueher: Zaehler=1, "Signatur" = Kartenterminal-AUTH-Code).
-    const hasRealTse =
-      Boolean(config?.tseSerialNumber?.trim()) &&
-      config?.tseProvider !== undefined &&
-      String(config.tseProvider).toUpperCase() !== 'NONE';
-
-    const tseSerial = hasRealTse ? config!.tseSerialNumber!.trim() : null;
-
+    // Ehrliche Kennzeichnung: OpenBon arbeitet im Vereins-/Festbetrieb ohne
+    // zertifizierte TSE (TSE-Spalten nur aus echten TSE-Feldern am Payment).
     const bonkoepfe: DsfinvkBonkopf[] = [];
     const bonpos: DsfinvkBonpos[] = [];
     const bonposPreise: DsfinvkBonposPreise[] = [];
+    let anyRealTse = false;
 
     for (const p of payments) {
+      const hasPaymentTse = Boolean(p.tseSignature && p.tseSerial);
+      if (hasPaymentTse) anyRealTse = true;
+
       bonkoepfe.push({
         bonId: p.id,
         bonNr: p.invoiceNumber,
-        bonTyp: p.isTraining ? 'TRAINING' : p.isCancelled ? 'STORNO' : 'BELEG',
+        bonTyp: p.isTraining ? 'TRAINING' : p.isCancelled ? 'STORNO' : p.isRefund ? 'ERSTATTUNG' : 'BELEG',
         bonStatus: p.isCancelled ? 'ABGEBROCHEN' : 'ABGESCHLOSSEN',
         zeitBeginn: p.createdAt.toISOString(),
         zeitEnde: p.createdAt.toISOString(),
         kassenId: config?.id || 'POS-01',
         bedienerName: p.waiterName,
-        // Ohne echte TSE bleiben die Felder LEER -> DSFinV-K-Prueftools
-        // kennzeichnen die Kasse korrekt als NO_TSE statt gueltige Signatur
-        // vorzuspiegeln.
-        tseSeriennr: tseSerial,
-        tseSignaturzaehler: hasRealTse ? 1 : 0,
-        tseSignatur: hasRealTse ? p.cardAuthCode || null : null,
+        // Niemals cardAuthCode als TSE-Signatur ausgeben!
+        tseSeriennr: hasPaymentTse ? p.tseSerial : null,
+        tseSignaturzaehler: hasPaymentTse ? p.tseSignatureCounter || 0 : 0,
+        tseSignatur: hasPaymentTse ? p.tseSignature : null,
       });
 
       let posZeile = 1;
@@ -84,7 +78,7 @@ export async function GET(req: NextRequest) {
         });
       }
 
-      if (p.taxAmount19Cents > 0 || p.taxBase19Cents > 0) {
+      if (p.taxAmount19Cents !== 0 || p.taxBase19Cents !== 0) {
         bonposPreise.push({
           bonId: p.id,
           ustSatz: 19.0,
@@ -94,13 +88,23 @@ export async function GET(req: NextRequest) {
         });
       }
 
-      if (p.taxAmount7Cents > 0 || p.taxBase7Cents > 0) {
+      if (p.taxAmount7Cents !== 0 || p.taxBase7Cents !== 0) {
         bonposPreise.push({
           bonId: p.id,
           ustSatz: 7.0,
           nettoCents: p.taxBase7Cents,
           ustCents: p.taxAmount7Cents,
           bruttoCents: p.taxBase7Cents + p.taxAmount7Cents,
+        });
+      }
+
+      if (p.taxBase0Cents !== 0) {
+        bonposPreise.push({
+          bonId: p.id,
+          ustSatz: 0.0,
+          nettoCents: p.taxBase0Cents,
+          ustCents: 0,
+          bruttoCents: p.taxBase0Cents,
         });
       }
     }
@@ -112,10 +116,10 @@ export async function GET(req: NextRequest) {
       transactionCount: payments.length,
     });
 
-    const tseState = hasRealTse ? 'CONFIGURED' : 'NO_TSE';
-    const tseNotice = hasRealTse
+    const tseState = anyRealTse ? 'CONFIGURED' : 'NO_TSE';
+    const tseNotice = anyRealTse
       ? null
-      : 'Keine echte TSE konfiguriert/angeschlossen (TSE_PROVIDER=NONE). TSE-Felder sind absichtlich leer (DSFinV-K NO_TSE).';
+      : 'Vereins-/Kassenarchiv-Export ohne zertifizierte TSE (TSE_PROVIDER=NONE). Kein zertifizierter DSFinV-K-2.3-Export für gewerbliche KassenSichV-Prüfungen.';
 
     const { searchParams: sp } = new URL(req.url);
     if (sp.get('format') === 'json') {

@@ -1,24 +1,22 @@
-version: '3.8'
-
 services:
-  openbon-primary:
+  openbon:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: openbon-primary
+    container_name: openbon
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - HA_ROLE=PRIMARY
-      - HA_PARTNER_URL=http://openbon-standby:3001
-      - HA_SYNC_SECRET=${HA_SYNC_SECRET:-}
-      - HA_ENFORCE_SECRET=1
-      - HA_AUTO_FAILOVER=0
+      - DATABASE_URL=file:/app/data/openbon.db
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - RECEIPT_SIGNING_SECRET=${RECEIPT_SIGNING_SECRET:-}
     volumes:
-      - openbon-data:/app/prisma
+      # Datenbank liegt getrennt von /app/prisma, damit Schema-Updates beim Image-Upgrade erhalten bleiben
+      - openbon-data:/app/data
+      - openbon-backups:/app/prisma/backups
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
       interval: 30s
@@ -26,31 +24,23 @@ services:
       retries: 3
       start_period: 25s
 
-  openbon-standby:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: openbon-standby
+  # Optionaler Litestream-Sidecar fuer kontinuierliche WAL-Replikation (Cold-Standby / USB / S3)
+  # Aktivierung: docker compose --profile replication up -d
+  litestream:
+    image: litestream/litestream:0.3
+    container_name: openbon-litestream
+    profiles: ["replication"]
     restart: unless-stopped
-    ports:
-      - "3001:3001"
-    environment:
-      - NODE_ENV=production
-      - PORT=3001
-      - HA_ROLE=STANDBY
-      - HA_PARTNER_URL=http://openbon-primary:3000
-      - HA_SYNC_SECRET=${HA_SYNC_SECRET:-}
-      - HA_ENFORCE_SECRET=1
-      - HA_AUTO_FAILOVER=0
+    depends_on:
+      openbon:
+        condition: service_healthy
     volumes:
-      - openbon-standby-data:/app/prisma
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/api/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 25s
+      - openbon-data:/app/data
+      - openbon-replica:/replica
+      - ./litestream.yml:/etc/litestream.yml:ro
+    command: ["replicate", "-config", "/etc/litestream.yml"]
 
 volumes:
   openbon-data:
-  openbon-standby-data:
+  openbon-backups:
+  openbon-replica:

@@ -1,39 +1,74 @@
 /**
- * M4.1 Entfernt sämtliche geheimen Konfigurationsfelder, bevor eine
- * EventConfig an nicht-administrative Kanäle verbreitet wird (z. B.
- * Socket.IO-Broadcast `config:updated`).
- *
- * Hintergrund: Bis v0.4.9 wurde nach jeder Konfigänderung das KOMPLETTE
- * Config-Objekt an alle verbundenen WebSocket-Clients gebroadcastet -
- * inklusive Stripe-Secret-Key, ZVT-Passwort, Session-Secret, HA-Sync-Secret
- * und der PIN-Einträge. Der einzige bekannte Konsument des Broadcasts liest
- * ausschliesslich `trainingMode`; alle übrigen Felder sind wegwerfbar.
+ * Entfernt saemtliche geheimen Konfigurationsfelder, bevor eine EventConfig
+ * an Clients gesendet wird (sowohl Socket.IO-Broadcasts als auch Admin-GET/POST).
  */
-const SENSITIVE_CONFIG_KEYS = new Set([
-  'stripeSecretKey',
-  'stripePublishableKey',
-  'stripeLocationId',
+const BROADCAST_SENSITIVE_KEYS = new Set([
   'vrPayApiKey',
   'vrPayTerminalId',
   'zvtHost',
   'zvtPort',
   'zvtPassword',
   'sessionSecret',
-  'haSyncSecret',
-  'haPartnerUrl',
-  'licenseKey',
+  'receiptSigningSecret',
+  'webhostingSyncToken',
   'adminPin',
   'posPin',
   'kitchenPin',
   'waiterPin',
 ]);
 
-export function sanitizeConfigForBroadcast<T extends Record<string, unknown>>(config: T): Record<string, unknown> {
+const ADMIN_SECRET_KEYS = new Set([
+  'sessionSecret',
+  'receiptSigningSecret',
+  'vrPayApiKey',
+  'zvtPassword',
+  'webhostingSyncToken',
+  'adminPin',
+  'posPin',
+  'kitchenPin',
+  'waiterPin',
+]);
+
+export function sanitizeConfigForBroadcast<T extends Record<string, unknown>>(
+  config: T
+): Record<string, unknown> {
   if (!config || typeof config !== 'object') return {};
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
-    if (SENSITIVE_CONFIG_KEYS.has(key)) continue;
+    if (BROADCAST_SENSITIVE_KEYS.has(key)) continue;
     out[key] = value;
   }
+  return out;
+}
+
+/**
+ * Bereinigt die EventConfig fuer den Admin-Browser:
+ * Secrets und PBKDF2-PIN-Hashes verlassen den Server niemals; stattdessen
+ * werden boolesche Status-Indikatoren mitgegeben.
+ */
+export function sanitizeConfigForAdmin<T extends Record<string, unknown>>(
+  config: T
+): Record<string, unknown> {
+  if (!config || typeof config !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    if (ADMIN_SECRET_KEYS.has(key)) continue;
+    out[key] = value;
+  }
+  // Explizite Status-Flags statt Klartext-Secrets/Hashes
+  out.hasAdminPin = Boolean(typeof config.adminPin === 'string' && config.adminPin.trim().length > 0);
+  out.hasPosPin = Boolean(typeof config.posPin === 'string' && config.posPin.trim().length > 0);
+  out.hasKitchenPin = Boolean(typeof config.kitchenPin === 'string' && config.kitchenPin.trim().length > 0);
+  out.hasWaiterPin = Boolean(typeof config.waiterPin === 'string' && config.waiterPin.trim().length > 0);
+  out.hasVrPayApiKey = Boolean(typeof config.vrPayApiKey === 'string' && config.vrPayApiKey.trim().length > 0);
+  out.hasZvtPassword = Boolean(typeof config.zvtPassword === 'string' && config.zvtPassword.trim().length > 0);
+  out.hasWebhostingSyncToken = Boolean(
+    typeof config.webhostingSyncToken === 'string' && config.webhostingSyncToken.trim().length > 0
+  );
+  // Leere Eingabefelder fuer optionale PIN-Aenderung im Admin-UI
+  out.adminPin = '';
+  out.posPin = '';
+  out.kitchenPin = '';
+  out.waiterPin = '';
   return out;
 }

@@ -15,6 +15,7 @@ import { POST as batchImportPost } from '../app/api/products/batch-import/route'
 import { POST as pdfPreviewPost } from '../app/api/products/pdf-preview/route';
 import { GET as systemUpdateGet } from '../app/api/system/update/route';
 import { GET as publicConfigGet } from '../app/api/config/public/route';
+import { signSessionToken, SESSION_COOKIE_NAME } from '../lib/auth-session';
 import { NextRequest } from 'next/server';
 
 describe('OpenBon v0.4.59: Artikel-Zeitfenster, PDF-Speisekarten-Import & Echtzeit-Metriken', () => {
@@ -173,9 +174,13 @@ Mineralwasser 0,5l 2,50 €
 
   describe('3. API Routen: PDF Preview & Batch-Import', () => {
     it('/api/products/pdf-preview liefert Vorschläge per JSON-Text', async () => {
+      const adminToken = await signSessionToken({ role: 'ADMIN', deviceId: 'test-pdf-preview' });
       const req = new NextRequest('http://localhost:3000/api/products/pdf-preview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
         body: JSON.stringify({
           text: 'Vom Grill\nSchnitzel Wiener Art 9,50 €\nCola 0,33l 2,90 €',
         }),
@@ -190,9 +195,13 @@ Mineralwasser 0,5l 2,50 €
     });
 
     it('/api/products/batch-import legt Artikel und Kategorien an', async () => {
+      const adminToken = await signSessionToken({ role: 'ADMIN', deviceId: 'test-batch-import' });
       const req = new NextRequest('http://localhost:3000/api/products/batch-import', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: `${SESSION_COOKIE_NAME}=${adminToken}`,
+        },
         body: JSON.stringify({
           items: [
             {

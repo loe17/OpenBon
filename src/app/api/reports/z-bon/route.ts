@@ -4,9 +4,14 @@ import prisma from '@/lib/db';
 import networkSpooler from '@/lib/printer/network-spooler';
 import { EscPosBuilder, type ZBonReport } from '@/lib/printer/escpos-builder';
 import { computePeriodTotals, getOrCreateOpenPeriod, signFiscalBlock } from '@/lib/register-period';
-import haService from '@/lib/ha/ha-service';
 import { requireApiAuth } from '@/lib/api-guard';
 import { verifyPinHash } from '@/lib/auth-pin';
+import {
+  checkLayeredRateLimit,
+  registerLayeredFailure,
+  resetLayeredRateLimit,
+  getClientKey,
+} from '@/lib/rate-limiter';
 
 /**
  * Spec 6.7: Z-Bon (offizieller Kassenabschluss).
@@ -54,14 +59,23 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Keine Konfiguration gefunden' }, { status: 500 });
     }
 
-    // M3.2: verifyPinHash statt Direktvergleich - funktioniert mit gehashten
-    // und legacy Klartext-Eintraegen identisch.
+    const rlKey = getClientKey(req, 'zbon-pin');
+    const rl = checkLayeredRateLimit(rlKey, 'ADMIN');
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Zu viele Fehlversuche. Bitte ${rl.remainingSeconds}s warten.` },
+        { status: 429 }
+      );
+    }
+
     if (!verifyPinHash((body.pin || '').trim(), config.adminPin)) {
+      registerLayeredFailure(rlKey, 'ADMIN');
       return NextResponse.json(
         { error: 'Der Tagesabschluss ist nur mit dem Admin-PIN möglich.' },
         { status: 403 }
       );
     }
+    resetLayeredRateLimit(rlKey, 'ADMIN');
 
     if (config.trainingMode) {
       return NextResponse.json(
@@ -223,8 +237,6 @@ export async function POST(req: Request) {
         printed = result.success;
       }
     }
-
-    await haService.logMutation('REGISTER_PERIOD', closedPeriod.id, 'UPDATE', closedPeriod);
 
     if (global.io) {
       global.io.emit('register:closed', {

@@ -145,8 +145,13 @@ export function playAcousticPing() {
     osc.start();
     osc.stop(audioCtx.currentTime + 1.2);
 
-    // Also trigger mobile vibration if supported
-    if ('vibrate' in navigator) {
+    // Also trigger mobile vibration if supported and user has interacted
+    const canVibrate =
+      typeof navigator !== 'undefined' &&
+      'vibrate' in navigator &&
+      (!('userActivation' in navigator) ||
+        Boolean((navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }).userActivation?.hasBeenActive));
+    if (canVibrate) {
       navigator.vibrate([300, 100, 300, 100, 500]);
     }
   } catch (e) {
@@ -177,11 +182,12 @@ export function playKitchenChime() {
 }
 
 export function triggerHapticFeedback() {
-  if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-    try {
-      navigator.vibrate(30);
-    } catch {}
-  }
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !('vibrate' in navigator)) return;
+  const ua = (navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }).userActivation;
+  if (ua && !ua.hasBeenActive) return;
+  try {
+    navigator.vibrate(30);
+  } catch {}
 }
 
 export function onPrintAck(cb: (payload: { jobId: string; orderId: string | null }) => void): () => void {

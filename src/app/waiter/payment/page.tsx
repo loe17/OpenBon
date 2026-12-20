@@ -2,16 +2,16 @@
 
 import React, { useCallback, useEffect, useMemo, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { formatCents, formatCurrency, generateIdempotencyKey } from '@/lib/utils';
+import { formatCents, generateIdempotencyKey } from '@/lib/utils';
 import { triggerHapticFeedback } from '@/lib/socket-client';
 import { useSocket } from '@/components/providers/socket-provider';
 import { computeCheckout } from '@/lib/pricing';
 import { PAYMENT_METHODS, isPaymentMethodAvailable, getActiveCardPaymentMethod } from '@/lib/payment/methods';
 import { playPaymentSuccess, playPaymentFailure } from '@/lib/audio-feedback';
 import { ChangeCalculator } from '@/components/ui/change-calculator';
+import { EbonQrModal } from '@/components/shared/ebon-qr-modal';
 import PaymentService from '@/lib/payment/payment-service';
-import type { DiningTableDTO, OrderDTO, PaymentMethod, EventConfigDTO } from '@/types/domain';
-import QRCode from 'qrcode';
+import type { DiningTableDTO, PaymentMethod, EventConfigDTO } from '@/types/domain';
 import { buildReceiptUrl } from '@/lib/digital-receipt-url';
 import {
   ArrowLeft,
@@ -19,39 +19,28 @@ import {
   CheckCircle2,
   AlertTriangle,
   Printer,
-  Ban,
   RefreshCw,
   Coins,
-  PlusCircle,
-  Receipt,
   CreditCard,
   DoorOpen,
-  History,
-  Volume2,
-  VolumeX,
   QrCode,
-  Radio,
-  Smartphone,
-  X,
   ChevronUp,
   ChevronDown,
-  Calculator,
   WifiOff,
 } from 'lucide-react';
-import { isAudioMuted, setAudioMuted } from '@/lib/socket-client';
 import { sendWithOutboxFallback } from '@/lib/offline/outbox';
 import { WaiterOrderHistoryModal } from '@/components/waiter/waiter-order-history-modal';
-
 import StationGate from '@/components/auth/station-gate';
 import { useToast } from '@/components/ui/toast';
+
 type Stage = 'SPLIT' | 'METHOD' | 'CASH' | 'CARD' | 'DONE';
 
 interface PayableItem {
   orderItemId: string;
   productName: string;
   variantName?: string | null;
-  unitPrice: number;
-  deposit: number;
+  unitPriceCents: number;
+  depositCents: number;
   taxRate: number;
   totalUnpaidQty: number;
   selectedQty: number;
@@ -64,7 +53,13 @@ interface CardCallbackResult {
   authCode: string | null;
 }
 
-const DEPOSIT_UNITS = [1.0, 2.0, 0.5];
+interface PaidSnapshot {
+  amountDueWithTipCents: number;
+  tipCents: number;
+  givenCents: number;
+  changeCents: number;
+  hasRemainingItems: boolean;
+}
 
 function extractPayableItems(orders: any[]): PayableItem[] {
   const result: PayableItem[] = [];
@@ -74,21 +69,20 @@ function extractPayableItems(orders: any[]): PayableItem[] {
       if (item.isCancelled) continue;
       const unpaid = (item.quantity || 0) - (item.paidQuantity || 0);
       if (unpaid > 0) {
-        const uPrice = item.unitPriceCents !== undefined && item.unitPriceCents !== null
-          ? Number(item.unitPriceCents) / 100
-          : Number(item.unitPrice || 0);
-        const dep = item.depositCents !== undefined && item.depositCents !== null
-          ? Number(item.depositCents) / 100
-          : Number(item.deposit || 0);
+        const unitPriceCents =
+          typeof item.unitPriceCents === 'number' ? item.unitPriceCents : Math.round(Number(item.unitPrice || 0) * 100);
+        const depositCents =
+          typeof item.depositCents === 'number' ? item.depositCents : Math.round(Number(item.deposit || 0) * 100);
         result.push({
           orderItemId: item.id,
           productName: item.productName || item.name || 'Artikel',
           variantName: item.variantName || item.variant?.name || null,
-          unitPrice: uPrice,
-          deposit: dep,
-          taxRate: Number(item.taxRate || 19),
+          unitPriceCents,
+          depositCents,
+          taxRate: Number(item.taxRate ?? 19),
           totalUnpaidQty: unpaid,
-          selectedQty: 0,
+          // Ergonomie-Fix: Standardmäßig alle offenen Posten vorauswählen (sofort 1-Tap-Vollzahlung!)
+          selectedQty: unpaid,
         });
       }
     }
@@ -101,34 +95,12 @@ function WaiterPaymentContent() {
   const searchParams = useSearchParams();
   const tableId = searchParams.get('tableId');
   const { success: toastSuccess } = useToast();
+  const { socket } = useSocket();
 
   const [stage, setStage] = useState<Stage>('SPLIT');
   const [config, setConfig] = useState<EventConfigDTO | null>(null);
-  const [table, setTable] = useState<DiningTableDTO | null>(() => {
-    if (typeof window !== 'undefined' && tableId) {
-      try {
-        const cached = localStorage.getItem('openbon_cached_tables');
-        if (cached) {
-          const list = JSON.parse(cached);
-          const found = Array.isArray(list) ? list.find((t: any) => t.id === tableId) : null;
-          if (found) return found;
-        }
-      } catch {}
-    }
-    return null;
-  });
-  const [items, setItems] = useState<PayableItem[]>(() => {
-    if (typeof window !== 'undefined' && tableId) {
-      try {
-        const cached = localStorage.getItem('openbon_cached_orders_' + tableId);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch {}
-    }
-    return [];
-  });
+  const [table, setTable] = useState<DiningTableDTO | null>(null);
+  const [items, setItems] = useState<PayableItem[]>([]);
 
   const [returnDeposits, setReturnDeposits] = useState<Record<number, number>>({
     0.5: 0,
@@ -138,28 +110,13 @@ function WaiterPaymentContent() {
     5.0: 0,
   });
 
-  const updateDepositQty = (unit: number, delta: number) => {
-    haptic();
-    setReturnDeposits((prev) => ({
-      ...prev,
-      [unit]: Math.max(0, (prev[unit] || 0) + delta),
-    }));
-  };
-
-  const totalReturnDeposit = useMemo(() => {
-    return Object.entries(returnDeposits).reduce(
-      (sum, [unit, count]) => sum + parseFloat(unit) * count,
-      0
-    );
-  }, [returnDeposits]);
-
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [nonPaidReason, setNonPaidReason] = useState('');
-  const [keypadValue, setKeypadValue] = useState('');
+  const [givenCents, setGivenCents] = useState(0);
   const [tipCents, setTipCents] = useState(0);
 
   const [cardStatus, setCardStatus] = useState<'WAITING' | 'OK' | 'FAILED'>('WAITING');
-  const [cardMessage, setCardMessage] = useState('Bitte Karte an das Terminal halten...');
+  const [cardMessage, setCardMessage] = useState('Bitte Karte an das Terminal halten …');
   const [cardAuthCode, setCardAuthCode] = useState<string | null>(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -168,36 +125,35 @@ function WaiterPaymentContent() {
   const [completedPaymentId, setCompletedPaymentId] = useState<string | null>(null);
   const [receiptPrinted, setReceiptPrinted] = useState(false);
   const [completedDigitalReceiptUrl, setCompletedDigitalReceiptUrl] = useState<string | null>(null);
-  const [completedDigitalReceiptCode, setCompletedDigitalReceiptCode] = useState<string | null>(null);
   const [showEBonModal, setShowEBonModal] = useState(false);
-  const [eBonQrDataUrl, setEBonQrDataUrl] = useState<string | null>(null);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [soundMuted, setSoundMuted] = useState(true);
-  const [waiterName, setWaiterName] = useState(() => {
-    return searchParams.get('waiterName') || 'Bedienung';
-  });
-
-  const { socket } = useSocket();
-
-
-
-  // WICHTIG: Der Idempotenz-Schluessel gilt fuer GENAU EINEN Kassiervorgang.
-  // Bleibt er ueber mehrere Zahlungen gleich, erkennt der Server die zweite
-  // Zahlung als Wiederholung, bucht nichts und liefert den alten Beleg zurueck -
-  // genau das liess das Teilen einer Rechnung wirkungslos erscheinen.
+  const [lastPaidSnapshot, setLastPaidSnapshot] = useState<PaidSnapshot | null>(null);
+  const [waiterName] = useState(() => searchParams.get('waiterName') || 'Bedienung');
   const [requestId, setRequestId] = useState(() => generateIdempotencyKey('pay'));
 
   const haptic = () => triggerHapticFeedback();
 
-  /* ------------------------------------------------------------------ Daten */
+  const updateDepositQty = (unit: number, delta: number) => {
+    haptic();
+    setReturnDeposits((prev) => ({
+      ...prev,
+      [unit]: Math.max(0, (prev[unit] || 0) + delta),
+    }));
+  };
+
+  const totalReturnDepositCents = useMemo(() => {
+    return Object.entries(returnDeposits).reduce(
+      (sum, [unit, count]) => sum + Math.round(parseFloat(unit) * 100) * count,
+      0
+    );
+  }, [returnDeposits]);
 
   const fetchTableOrders = useCallback(async () => {
     if (!tableId) return;
     let ordersLoaded = false;
 
-    // 1. Primär: /api/orders abfragen
     try {
-      const res = await fetch(`/api/orders?tableId=${tableId}`);
+      const res = await fetch(`/api/orders?tableId=${tableId}`, { cache: 'no-store' });
       if (res.ok) {
         const orders = await res.json();
         if (Array.isArray(orders)) {
@@ -212,146 +168,77 @@ function WaiterPaymentContent() {
           } catch {}
         }
       }
-    } catch (err) {
-      console.warn('[fetchTableOrders] Abfrage /api/orders fehlgeschlagen:', err);
-    }
+    } catch {}
 
-    // 2. Tisch-Stammdaten laden (und Notfall-Fallback für Positionen nutzen, falls /api/orders fehlschlug)
     try {
-      const res = await fetch('/api/tables');
+      const res = await fetch('/api/tables', { cache: 'no-store' });
       if (res.ok) {
         const tables: DiningTableDTO[] = await res.json();
         const found = tables.find((t) => t.id === tableId);
         if (found) {
           setTable(found);
-          if (!ordersLoaded && found.orders && Array.isArray(found.orders)) {
+          if (!ordersLoaded && Array.isArray(found.orders)) {
             const openOrders = found.orders.filter(
               (o: any) => o.status !== 'COMPLETED' && o.status !== 'CANCELLED' && o.status !== 'PAID'
             );
             const payables = extractPayableItems(openOrders);
-            if (payables.length > 0) {
-              setItems(payables);
-              ordersLoaded = true;
-              try {
-                localStorage.setItem('openbon_cached_orders_' + tableId, JSON.stringify(payables));
-              } catch {}
-            }
+            if (payables.length > 0) setItems(payables);
           }
         }
       }
-    } catch (err) {
-      console.warn('[fetchTableOrders] Abfrage /api/tables fehlgeschlagen:', err);
-    }
-
-    // 3. Lokaler Offline-Fallback: Wenn Server nicht erreichbar ist
-    if (!ordersLoaded) {
-      try {
-        const cached = localStorage.getItem('openbon_cached_orders_' + tableId);
-        if (cached) {
-          const payables = JSON.parse(cached);
-          if (Array.isArray(payables) && payables.length > 0) {
-            setItems(payables);
-            ordersLoaded = true;
-          }
-        }
-      } catch {}
-    }
-    setTable((prev) => {
-      if (prev) return prev;
-      try {
-        const cachedTables = localStorage.getItem('openbon_cached_tables');
-        if (cachedTables) {
-          const list = JSON.parse(cachedTables);
-          const found = Array.isArray(list) ? list.find((t: any) => t.id === tableId) : null;
-          if (found) return found;
-        }
-      } catch {}
-      return prev;
-    });
+    } catch {}
   }, [tableId]);
 
   useEffect(() => {
     if (!socket) return;
     const handleWaiterSettled = (data: any) => {
-      const saved =
-        localStorage.getItem('openbon_waiter_name') ||
-        localStorage.getItem('pos_waiter_name') ||
-        localStorage.getItem('waiterName');
+      const saved = localStorage.getItem('pos_waiter_name') || localStorage.getItem('openbon_waiter_name');
       if (
         saved &&
         data?.waiterName &&
         (saved.trim().toLowerCase() === data.waiterName.trim().toLowerCase() ||
           data.waiterName.trim().toLowerCase().startsWith(saved.trim().toLowerCase()))
       ) {
-        localStorage.removeItem('openbon_waiter_name');
         localStorage.removeItem('pos_waiter_name');
-        localStorage.removeItem('waiterName');
         router.push('/waiter');
       }
     };
-
     const handleConfigUpdate = (updated: any) => {
       if (updated && typeof updated === 'object') {
         setConfig((prev: any) => ({ ...(prev || {}), ...updated }));
       }
     };
-
-    const handleTableOrOrderChange = () => {
-      void fetchTableOrders();
+    const handleChange = () => {
+      if (stage === 'SPLIT') void fetchTableOrders();
     };
 
     socket.on('waiter:settled', handleWaiterSettled);
     socket.on('config:updated', handleConfigUpdate);
-    socket.on('table:updated', handleTableOrOrderChange);
-    socket.on('order:new', handleTableOrOrderChange);
-    socket.on('order:voided', handleTableOrOrderChange);
+    socket.on('table:updated', handleChange);
+    socket.on('order:new', handleChange);
+    socket.on('order:voided', handleChange);
 
     return () => {
       socket.off('waiter:settled', handleWaiterSettled);
       socket.off('config:updated', handleConfigUpdate);
-      socket.off('table:updated', handleTableOrOrderChange);
-      socket.off('order:new', handleTableOrOrderChange);
-      socket.off('order:voided', handleTableOrOrderChange);
+      socket.off('table:updated', handleChange);
+      socket.off('order:new', handleChange);
+      socket.off('order:voided', handleChange);
     };
-  }, [socket, router, fetchTableOrders]);
+  }, [socket, router, fetchTableOrders, stage]);
 
   useEffect(() => {
     const loadConfig = () => {
       fetch('/api/config/public', { cache: 'no-store' })
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : null))
         .then((cfg) => {
-          if (cfg && !cfg.error) {
-            setConfig(cfg);
-          }
+          if (cfg && !cfg.error) setConfig(cfg);
         })
         .catch(() => {});
     };
     loadConfig();
-    const configInterval = setInterval(loadConfig, 45000);
-
-    const handleFocus = () => {
-      loadConfig();
-      void fetchTableOrders();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        loadConfig();
-        void fetchTableOrders();
-      }
-    };
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-
     void fetchTableOrders();
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      clearInterval(configInterval);
-    };
   }, [fetchTableOrders]);
-
-  /* -------------------------------------------------- Berechnung (Spec 5.1) */
 
   const checkout = useMemo(
     () =>
@@ -359,88 +246,58 @@ function WaiterPaymentContent() {
         lines: items
           .filter((i) => i.selectedQty > 0)
           .map((i) => ({
-            unitPrice: i.unitPrice,
-            deposit: i.deposit,
+            unitPriceCents: i.unitPriceCents,
+            depositCents: i.depositCents,
             quantity: i.selectedQty,
             taxRate: i.taxRate,
           })),
-        returnDepositAmount: totalReturnDeposit,
+        returnDepositCents: totalReturnDepositCents,
         tipCents,
-        givenAmount: Number(keypadValue.replace(',', '.')) || 0,
+        givenCents,
       }),
-    [items, totalReturnDeposit, tipCents, keypadValue]
+    [items, totalReturnDepositCents, tipCents, givenCents]
   );
 
   const baseDueCents = checkout.amountDueCents;
+  const dueWithTipCents = checkout.amountDueWithTipCents;
+  const hasSelection = items.some((i) => i.selectedQty > 0) || totalReturnDepositCents > 0;
+  const isCashSufficient = givenCents >= dueWithTipCents;
+  const liveChangeCents = Math.max(0, givenCents - dueWithTipCents);
 
-  const roundUpEuro = () => {
+  const adjustTip = (deltaCents: number, roundStep?: number) => {
     haptic();
     const current = baseDueCents + tipCents;
-    let next = (Math.floor(current / 100) + 1) * 100;
-    if (next <= current) next = current + 100;
-    setTipCents(Math.max(0, next - baseDueCents));
+    if (roundStep && deltaCents > 0) {
+      let next = Math.ceil((current + 1) / roundStep) * roundStep;
+      if (next <= current) next = current + roundStep;
+      setTipCents(Math.max(0, next - baseDueCents));
+    } else {
+      const next = Math.max(baseDueCents, current + deltaCents);
+      setTipCents(Math.max(0, next - baseDueCents));
+    }
   };
 
-  const roundDownEuro = () => {
-    haptic();
-    const current = baseDueCents + tipCents;
-    const next = Math.max(baseDueCents, current - 100);
-    setTipCents(Math.max(0, next - baseDueCents));
-  };
-
-  const roundUp50Cents = () => {
-    haptic();
-    const current = baseDueCents + tipCents;
-    let next = Math.ceil((current + 1) / 50) * 50;
-    if (next <= current) next = current + 50;
-    setTipCents(Math.max(0, next - baseDueCents));
-  };
-
-  const roundDown50Cents = () => {
-    haptic();
-    const current = baseDueCents + tipCents;
-    const next = Math.max(baseDueCents, current - 50);
-    setTipCents(Math.max(0, next - baseDueCents));
-  };
-
-  const hasSelection = items.some((i) => i.selectedQty > 0) || totalReturnDeposit > 0;
-  const givenAmount = Number(keypadValue.replace(',', '.')) || 0;
-  const isCashSufficient = givenAmount >= checkout.amountDueWithTip;
-
-  /* ----------------------------------------------------- Stufe 1: Auswahl */
-
-  /**
-   * Spec 5.1: "1/n" teilt die Rechnung auf n Personen auf.
-   *
-   * Die bisherige Umsetzung rechnete Math.ceil(Menge / n) je Position. Bei einem
-   * Tisch mit lauter Einzelstuecken ergab das ueberall 1 – "1/2" markierte also
-   * genauso alles wie "Alles". Stattdessen wird jetzt nach WERT aufgeteilt:
-   * es werden so lange Einheiten ausgewaehlt, bis der Zielanteil erreicht ist.
-   */
   const applyValueSplit = (parts: number) => {
     haptic();
-    const openTotal = items.reduce(
-      (sum, i) => sum + (i.unitPrice + i.deposit) * i.totalUnpaidQty,
+    setTipCents(0);
+    const openTotalCents = items.reduce(
+      (sum, i) => sum + (i.unitPriceCents + i.depositCents) * i.totalUnpaidQty,
       0
     );
-    if (openTotal <= 0 || parts < 2) return;
+    if (openTotalCents <= 0 || parts < 2) return;
 
-    const target = openTotal / parts;
-
-    // Teuerste Positionen zuerst, damit der Zielwert moeglichst genau getroffen wird
+    const target = openTotalCents / parts;
     const order = [...items].sort(
-      (a, b) => b.unitPrice + b.deposit - (a.unitPrice + a.deposit)
+      (a, b) => b.unitPriceCents + b.depositCents - (a.unitPriceCents + a.depositCents)
     );
 
     const selected = new Map<string, number>();
     let acc = 0;
 
     for (const item of order) {
-      const unitValue = item.unitPrice + item.deposit;
+      const unitValue = item.unitPriceCents + item.depositCents;
       let take = 0;
       while (take < item.totalUnpaidQty) {
-        // Einheit nur nehmen, wenn sie den Zielwert nicht deutlicher ueberschreitet,
-        // als sie ihn unterschreiten wuerde
         const withUnit = acc + unitValue;
         if (withUnit <= target || target - acc > withUnit - target) {
           acc = withUnit;
@@ -452,17 +309,14 @@ function WaiterPaymentContent() {
       if (take > 0) selected.set(item.orderItemId, take);
     }
 
-    // Mindestens eine Position auswaehlen, damit der Knopf nie folgenlos bleibt
     if (selected.size === 0 && items.length > 0) {
       const cheapest = [...items].sort(
-        (a, b) => a.unitPrice + a.deposit - (b.unitPrice + b.deposit)
+        (a, b) => a.unitPriceCents + a.depositCents - (b.unitPriceCents + b.depositCents)
       )[0];
       selected.set(cheapest.orderItemId, 1);
     }
 
-    setItems((prev) =>
-      prev.map((i) => ({ ...i, selectedQty: selected.get(i.orderItemId) ?? 0 }))
-    );
+    setItems((prev) => prev.map((i) => ({ ...i, selectedQty: selected.get(i.orderItemId) ?? 0 })));
   };
 
   const toggleSelectAll = (select: boolean) => {
@@ -489,26 +343,23 @@ function WaiterPaymentContent() {
     setItems((prev) =>
       prev.map((i) => {
         if (i.orderItemId !== orderItemId) return i;
-        const nextQty = i.selectedQty >= i.totalUnpaidQty ? 0 : i.selectedQty + 1;
-        return { ...i, selectedQty: nextQty };
+        return { ...i, selectedQty: i.selectedQty > 0 ? 0 : i.totalUnpaidQty };
       })
     );
   };
-
-  /* ----------------------------------------- Stufe 4: Kartenzahlung (Spec 4) */
 
   const startCardPayment = useCallback(
     async (method: PaymentMethod | 'CARD') => {
       setStage('CARD');
       setCardStatus('WAITING');
       setCardAuthCode(null);
-      setCardMessage('Kartenzahlung wird initialisiert...');
+      setCardMessage('Kartenzahlung wird initialisiert …');
 
       const effectiveMethod = (method === 'CARD' ? getActiveCardPaymentMethod(config) : method) || 'CARD_SUMUP';
       setPaymentMethod(effectiveMethod);
 
       const amount = checkout.amountDueWithTip;
-      const title = table ? `OrderBon Tisch ${table.label}` : 'OrderBon Direktverkauf';
+      const title = table ? `OpenBon Tisch ${table.label}` : 'OpenBon Direktverkauf';
 
       try {
         const init = await PaymentService.initiate({
@@ -537,9 +388,9 @@ function WaiterPaymentContent() {
             playPaymentFailure();
           }
         } else if (init.kind === 'qr' && init.url) {
-          setCardMessage('Bitte QR-Code scannen oder am Terminal autorisieren...');
+          setCardMessage('Bitte QR-Code scannen oder am Terminal autorisieren …');
         } else {
-          setCardMessage('Kartendienst wird geöffnet. Bitte Zahlung in der App abschließen...');
+          setCardMessage('Kartendienst wird geöffnet. Bitte Zahlung in der App abschließen …');
         }
       } catch (err) {
         setCardStatus('FAILED');
@@ -547,13 +398,9 @@ function WaiterPaymentContent() {
         playPaymentFailure();
       }
     },
-    [checkout, requestId, table, items]
+    [checkout, requestId, table, items, config]
   );
 
-  // Rückkehr aus der Karten-App auswerten (Spec 4.1 Callback)
-  // N2.1: Nur noch serverseitig signaturverifizierte Rückkehr schaltet die
-  // Verbuchung frei. Unverifizierte Rückkehr (alte Links, Manipulation oder
-  // verpasste Signatur) erzeugt eine klare Meldung statt "OK".
   useEffect(() => {
     if (stage !== 'CARD') return;
     const check = () => {
@@ -572,7 +419,7 @@ function WaiterPaymentContent() {
           setCardStatus('FAILED');
           setCardMessage(
             result.unverifiedNote ||
-              'Rückkehr der Karten-App war nicht serverseitig signiert - bitte am Terminal prüfen und die Zahlung erneut starten.'
+              'Rückkehr der Karten-App war nicht serverseitig signiert – bitte am Terminal prüfen.'
           );
           playPaymentFailure();
         } else {
@@ -580,16 +427,12 @@ function WaiterPaymentContent() {
           setCardMessage('Die Kartenzahlung wurde abgebrochen.');
           playPaymentFailure();
         }
-      } catch {
-        /* ignorieren */
-      }
+      } catch {}
     };
     check();
     const timer = setInterval(check, 1000);
     return () => clearInterval(timer);
   }, [stage]);
-
-  /* --------------------------------------------------------- Verbuchen */
 
   const submitPayment = async (opts: { printReceipt: boolean }) => {
     const itemsToPay = items
@@ -598,43 +441,40 @@ function WaiterPaymentContent() {
         orderItemId: i.orderItemId,
         productName: i.productName,
         quantityToPay: i.selectedQty,
-        unitPriceCents: Math.round(i.unitPrice * 100),
-        depositCents: Math.round(i.deposit * 100),
-        unitPrice: i.unitPrice,
-        deposit: i.deposit,
+        unitPriceCents: i.unitPriceCents,
+        depositCents: i.depositCents,
         taxRate: i.taxRate,
       }));
+
+    // P0-Fix: Schnappschuss VOR jedem State-Reset (tipCents / items) sichern!
+    const snapshot: PaidSnapshot = {
+      amountDueWithTipCents: dueWithTipCents,
+      tipCents,
+      givenCents: paymentMethod === 'CASH' ? givenCents : dueWithTipCents,
+      changeCents: paymentMethod === 'CASH' && givenCents > dueWithTipCents ? givenCents - dueWithTipCents : 0,
+      hasRemainingItems: items.some((i) => i.selectedQty < i.totalUnpaidQty),
+    };
 
     setIsProcessing(true);
     setError(null);
     try {
-      const res = await sendWithOutboxFallback(
-        'PAYMENT',
-        '/api/payments',
-        {
-          tableId: tableId || null,
-          waiterName: waiterName || localStorage.getItem('openbon_waiter_name') || localStorage.getItem('pos_waiter_name') || 'Bedienung',
-          deviceId: localStorage.getItem('pos_device_id'),
-          paymentMethod,
-          nonPaidReason: paymentMethod.startsWith('NON_PAID') ? nonPaidReason : null,
-          cardAuthCode,
-          returnDepositCount: Object.values(returnDeposits).reduce((a, b) => a + b, 0),
-          returnDepositAmountCents: Math.round(totalReturnDeposit * 100),
-          returnDepositAmount: totalReturnDeposit,
-          tipAmountCents: tipCents,
-          tipAmount: tipCents / 100,
-          givenAmountCents: paymentMethod === 'CASH' ? Math.round(givenAmount * 100) : 0,
-          givenAmount: paymentMethod === 'CASH' ? givenAmount : 0,
-          printReceipt: opts.printReceipt,
-          requestId,
-          idempotencyKey: requestId,
-          itemsToPay,
-        }
-      );
+      const res = await sendWithOutboxFallback('PAYMENT', '/api/payments', {
+        tableId: tableId || null,
+        waiterName: waiterName || localStorage.getItem('pos_waiter_name') || 'Bedienung',
+        deviceId: localStorage.getItem('openbon_device_id') || localStorage.getItem('pos_device_id'),
+        paymentMethod,
+        nonPaidReason: paymentMethod.startsWith('NON_PAID') ? nonPaidReason : null,
+        cardAuthCode,
+        returnDepositCount: Object.values(returnDeposits).reduce((a, b) => a + b, 0),
+        returnDepositAmountCents: totalReturnDepositCents,
+        tipAmountCents: tipCents,
+        givenAmountCents: paymentMethod === 'CASH' ? (givenCents > 0 ? givenCents : dueWithTipCents) : 0,
+        printReceipt: opts.printReceipt,
+        requestId,
+        idempotencyKey: requestId,
+        itemsToPay,
+      });
 
-      // N3.1: Zahlungsversuche laufen über die Offline-Outbox. Gelingt der
-      // Versand nicht sofort, ist der Vorgang sicher eingereiht und wird
-      // automatisch nachgesendet - inklusive Idempotenz gegen Doppelbuchung.
       if (!res.success) {
         setError(res.error || 'Fehler bei der Zahlung');
         playPaymentFailure();
@@ -643,47 +483,35 @@ function WaiterPaymentContent() {
 
       if (res.pending || !res.data) {
         if (paymentMethod === 'CASH') {
-          // Offline-Puffer: Barzahlung nahtlos lokal abschließen, Rückgeld anzeigen und Vorgang puffern
           haptic();
           playPaymentSuccess();
+          setLastPaidSnapshot(snapshot);
           setRequestId(generateIdempotencyKey('pay'));
           setCompletedInvoice('LOKAL GESICHERT (OFFLINE)');
           setCompletedPaymentId(null);
           setReceiptPrinted(false);
           setCompletedDigitalReceiptUrl(null);
-          setCompletedDigitalReceiptCode(null);
           setTipCents(0);
+          setGivenCents(0);
 
-          // Positionen lokal reduzieren
           const updatedItems = items
             .map((i) => {
               const paid = itemsToPay.find((p) => p.orderItemId === i.orderItemId);
               if (paid) {
                 const remaining = i.totalUnpaidQty - paid.quantityToPay;
-                return { ...i, totalUnpaidQty: remaining, selectedQty: 0 };
+                return { ...i, totalUnpaidQty: remaining, selectedQty: remaining };
               }
               return i;
             })
             .filter((i) => i.totalUnpaidQty > 0);
           setItems(updatedItems);
-          if (tableId) {
-            try {
-              localStorage.setItem('openbon_cached_orders_' + tableId, JSON.stringify(updatedItems));
-            } catch {}
-          }
-
-          toastSuccess('Barzahlung lokal gesichert – wird automatisch übertragen, sobald Verbindung steht');
+          toastSuccess('Barzahlung lokal gesichert – wird automatisch nachgesendet.');
           setStage('DONE');
           return;
         }
 
         playPaymentFailure();
-        setError(
-          res.error ||
-            'Verbindung unterbrochen – Zahlung wurde LOKAL gesichert und wird automatisch nachgesendet. Bitte Verbindung wiederherstellen und Vorgang im Sync-Hinweis beobachten.'
-        );
-        // Neuer Idempotenzschlüssel für den nächsten Versuch, damit keine
-        // Wiedereinspielung mit verändertem Warenkorb kollidiert.
+        setError(res.error || 'Verbindung unterbrochen – Zahlung wurde lokal geparkt.');
         setRequestId(generateIdempotencyKey('pay'));
         return;
       }
@@ -693,31 +521,24 @@ function WaiterPaymentContent() {
         invoiceNumber?: string;
         digitalReceiptUrl?: string;
         digitalReceiptCode?: string;
-        error?: string;
       };
       haptic();
       if (paymentMethod === 'CASH') playPaymentSuccess();
-      // Neuer Schluessel fuer den naechsten Teilbetrag / naechsten Gast
+      setLastPaidSnapshot(snapshot);
       setRequestId(generateIdempotencyKey('pay'));
       setCompletedInvoice(data.invoiceNumber ?? null);
       setCompletedPaymentId(data.id ?? null);
       setReceiptPrinted(opts.printReceipt);
+
       let receiptUrl = data.digitalReceiptUrl;
       if (!receiptUrl && (data.digitalReceiptCode || data.invoiceNumber)) {
         const code = data.digitalReceiptCode || `EBON-${data.invoiceNumber}`;
-        const base = config?.baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://openbon.local');
+        const base = config?.baseUrl || window.location.origin;
         receiptUrl = buildReceiptUrl(base, code);
       }
       setCompletedDigitalReceiptUrl(receiptUrl ?? null);
-      setCompletedDigitalReceiptCode(data.digitalReceiptCode ?? null);
-      if (receiptUrl) {
-        QRCode.toDataURL(receiptUrl, { width: 256, margin: 1 })
-          .then((url) => setEBonQrDataUrl(url))
-          .catch(() => {});
-      } else {
-        setEBonQrDataUrl(null);
-      }
       setTipCents(0);
+      setGivenCents(0);
       setStage('DONE');
     } catch {
       setError('Verbindungsfehler beim Kassieren.');
@@ -727,35 +548,9 @@ function WaiterPaymentContent() {
     }
   };
 
-  /* ------------------------------------------------------------- E-Bon (QR-Code) */
-
   const isEBonConfigured = Boolean(config?.enableDigitalReceipt || config?.enableDigitalReceiptQr);
   const isEBonAvailable = isEBonConfigured && config?.isInternetOnline !== false;
   const isReceiptPrintActive = Boolean(config?.enableWaiterReceiptPrint) || (!isEBonAvailable && isEBonConfigured);
-
-  const openEBonDialog = () => {
-    haptic();
-    setShowEBonModal(true);
-    if (!eBonQrDataUrl) {
-      const base = config?.baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://openbon.local');
-      const targetUrl =
-        completedDigitalReceiptUrl ||
-        (completedDigitalReceiptCode
-          ? buildReceiptUrl(base, completedDigitalReceiptCode)
-          : completedInvoice
-          ? buildReceiptUrl(base, `EBON-${completedInvoice}`)
-          : null);
-      if (targetUrl) {
-        if (!completedDigitalReceiptUrl) setCompletedDigitalReceiptUrl(targetUrl);
-        QRCode.toDataURL(targetUrl, { width: 256, margin: 1 })
-          .then((url) => setEBonQrDataUrl(url))
-          .catch(() => {});
-      }
-    }
-  };
-
-  /* ------------------------------------------------------------- Rendering */
-
   const stageIndex = { SPLIT: 1, METHOD: 2, CASH: 3, CARD: 3, DONE: 4 }[stage];
 
   const goBack = () => {
@@ -766,151 +561,42 @@ function WaiterPaymentContent() {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden bg-slate-950 text-white">
-      {/* ===================== STICKY TOP CONTAINER (Permanent ganz oben über der Tischnummer fixiert) ===================== */}
-      <div className="sticky top-0 z-20 shadow-2xl bg-slate-950 shrink-0">
-        {/* Zeile 1 (56px Daumen-Leiste): Zurück 44x44, Kassieren & Tisch 44px hoch */}
-        <div className="h-14 px-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 shadow-md">
-          <button
-            onClick={goBack}
-            disabled={stage === 'DONE'}
-            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 flex items-center justify-center transition active:scale-95 disabled:opacity-40 shrink-0"
-            title="Zurück"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+    <div className="h-[100dvh] max-h-[100dvh] flex flex-col overflow-hidden bg-slate-950 text-white safe-top">
+      {/* Kompakter 56px Top-Header (lässt auch im 5"-Querformat reichlich Scrollraum!) */}
+      <div className="h-14 px-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={goBack}
+          disabled={stage === 'DONE'}
+          className="w-11 h-11 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-200 flex items-center justify-center transition active:scale-95 disabled:opacity-40 shrink-0"
+          title="Zurück"
+          aria-label="Zurück"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
 
-          <div className="flex-1 h-11 px-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between gap-2 min-w-0 overflow-hidden">
+        <div className="flex-1 h-11 px-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-extrabold text-white truncate">Kassieren</span>
-            <div className="text-xs font-black text-slate-300 truncate">
-              {table?.label || (tableId ? `Tisch ${tableId}` : 'Direktverkauf')}
+            <div className="hidden sm:flex items-center gap-1">
+              {[1, 2, 3, 4].map((s) => (
+                <span
+                  key={s}
+                  className={`h-1.5 rounded-full ${
+                    s === stageIndex ? 'w-5 bg-emerald-400' : s < stageIndex ? 'w-2.5 bg-emerald-800' : 'w-2.5 bg-slate-700'
+                  }`}
+                />
+              ))}
             </div>
+          </div>
+          <div className="text-xs font-black text-amber-300 truncate">
+            {table?.label || (tableId ? `Tisch ${tableId}` : 'Direktverkauf')}
           </div>
         </div>
-
-        {/* In Stage CASH: Rückgeldrechner steht GANZ OBEN */}
-        {stage === 'CASH' && paymentMethod === 'CASH' && (
-          <div className="p-2 sm:p-3 bg-slate-950 border-b border-slate-800">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 shadow-md space-y-1.5 max-w-2xl mx-auto">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-400">
-                <span className="flex items-center gap-1.5 text-white">
-                  <Calculator className="w-4 h-4 text-emerald-400" />
-                  <span>Rückgeldrechner</span>
-                </span>
-                {givenAmount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      haptic();
-                      setKeypadValue('');
-                    }}
-                    className="text-[11px] text-rose-400 hover:text-rose-300 flex items-center gap-1 font-bold"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>Zurücksetzen</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-400 font-bold">Gegeben:</span>
-                  <span className="text-xl sm:text-2xl font-black font-mono text-amber-300">
-                    {formatCents(Math.round(givenAmount * 100))}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 text-right">
-                  <span className="text-xs text-slate-400 font-bold">Rückgeld:</span>
-                  <span
-                    className={`text-xl sm:text-2xl font-black font-mono ${
-                      isCashSufficient ? 'text-emerald-400 animate-pulse' : 'text-slate-500'
-                    }`}
-                  >
-                    {formatCents(Math.max(0, Math.round((givenAmount - ((checkout as any).amountDueWithTip ?? 0)) * 100)))}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Zeile 2: Linke Pfeile (1 €), Großer Betrag + Stufen-Punkte in der Mitte, Rechte Pfeile (0,50 €) - NUR in CASH */}
-        {stage === 'CASH' && (
-          <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3">
-            {/* Linke Pfeile: 1,00 € Schritte vor dem Komma */}
-            <div className="flex flex-col items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={roundUpEuro}
-                disabled={!hasSelection}
-                aria-label="Auf nächsten vollen Euro aufrunden"
-                className="w-11 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-emerald-400 font-bold transition disabled:opacity-30 disabled:pointer-events-none shadow"
-              >
-                <ChevronUp className="w-5 h-5" />
-              </button>
-              <span className="text-[10px] font-mono font-bold text-slate-400">1 €</span>
-              <button
-                type="button"
-                onClick={roundDownEuro}
-                disabled={tipCents <= 0}
-                aria-label="1 Euro abziehen"
-                className="w-11 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-30 disabled:pointer-events-none shadow"
-              >
-                <ChevronDown className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Mitte: Großer Betrag (ohne "Auswahl:"), Trinkgeld-Hinweis und Fortschrittspunkte */}
-            <div className="flex-1 text-center py-0.5">
-              <div className="font-mono font-black text-3xl sm:text-4xl text-emerald-400 leading-tight">
-                {formatCents((checkout as any).amountDueWithTipCents ?? Math.round(((checkout as any).amountDueWithTip ?? 0) * 100))}
-              </div>
-              {tipCents > 0 && (
-                <div className="text-[11px] font-bold text-amber-400 mt-0.5">
-                  + {formatCents(tipCents)} Trinkgeld
-                </div>
-              )}
-              <div className="flex items-center justify-center gap-1.5 mt-1.5">
-                {[1, 2, 3, 4].map((s) => (
-                  <span
-                    key={s}
-                    className={`h-1.5 rounded-full transition-all ${
-                      s === stageIndex ? 'w-6 bg-emerald-400' : s < stageIndex ? 'w-3 bg-emerald-800' : 'w-3 bg-slate-700'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Rechte Pfeile: 0,50 € Schritte nach dem Komma */}
-            <div className="flex flex-col items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={roundUp50Cents}
-                disabled={!hasSelection}
-                aria-label="Auf nächste 50 Cent aufrunden"
-                className="w-11 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-blue-400 font-bold transition disabled:opacity-30 disabled:pointer-events-none shadow"
-              >
-                <ChevronUp className="w-5 h-5" />
-              </button>
-              <span className="text-[10px] font-mono font-bold text-slate-400">0,50 €</span>
-              <button
-                type="button"
-                onClick={roundDown50Cents}
-                disabled={tipCents <= 0}
-                aria-label="50 Cent abziehen"
-                className="w-11 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-30 disabled:pointer-events-none shadow"
-              >
-                <ChevronDown className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       {error && (
-        <div className="px-4 py-2.5 bg-rose-950 border-b border-rose-800 text-rose-200 text-sm font-bold flex items-center gap-2 shrink-0">
+        <div className="px-3.5 py-2 bg-rose-950 border-b border-rose-800 text-rose-200 text-xs sm:text-sm font-bold flex items-center gap-2 shrink-0">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -919,22 +605,34 @@ function WaiterPaymentContent() {
       {/* ============================ STUFE 1: SPLIT ============================ */}
       {stage === 'SPLIT' && (
         <>
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-3 max-w-3xl w-full mx-auto">
+            {/* Quick Split Bar mit >=40px Tasten inkl. 1/2, 1/3, 1/4 */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-extrabold text-slate-400 uppercase tracking-wider">
-                Zu zahlende Posten wählen
+                Posten wählen / Teilen
               </div>
-              {/* Quick Split Buttons */}
-              <div className="flex items-center gap-1.5 text-xs flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
+                  type="button"
                   onClick={() => toggleSelectAll(true)}
-                  className="px-2.5 py-1 rounded-xl bg-blue-600/30 border border-blue-500/50 hover:bg-blue-600 text-white font-bold text-[11px] transition"
+                  className="min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs touch-manipulation"
                 >
                   Alles
                 </button>
+                {[2, 3, 4].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => applyValueSplit(n)}
+                    className="min-h-[40px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono font-bold text-xs touch-manipulation"
+                  >
+                    1/{n}
+                  </button>
+                ))}
                 <button
+                  type="button"
                   onClick={() => toggleSelectAll(false)}
-                  className="px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-700 hover:bg-rose-950 text-slate-400 font-bold text-[11px] transition"
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-900 border border-slate-700 hover:border-rose-600 text-slate-400 hover:text-rose-300 font-bold text-xs touch-manipulation"
                 >
                   Keine
                 </button>
@@ -946,101 +644,101 @@ function WaiterPaymentContent() {
                 Keine offenen Posten auf diesem Tisch.
               </div>
             ) : (
-              items.map((item) => {
-                const active = item.selectedQty > 0;
-                return (
-                  <div
-                    key={item.orderItemId}
-                    className={`p-4 rounded-xl border transition-all flex items-center justify-between ${
-                      active
-                        ? 'bg-slate-900 border-emerald-500 shadow-lg shadow-emerald-950/40'
-                        : 'bg-slate-950 border-slate-800 opacity-60'
-                    }`}
-                  >
-                    <button
-                      onClick={() => toggleItem(item.orderItemId)}
-                      className="flex-1 min-w-0 pr-3 text-left"
+              <div className="space-y-2">
+                {items.map((item) => {
+                  const active = item.selectedQty > 0;
+                  return (
+                    <div
+                      key={item.orderItemId}
+                      className={`p-3 sm:p-3.5 rounded-2xl border transition flex items-center justify-between gap-2 ${
+                        active ? 'bg-slate-900 border-emerald-500 shadow' : 'bg-slate-950 border-slate-800 opacity-65'
+                      }`}
                     >
-                      <div className="font-extrabold text-base text-white truncate">
-                        {item.productName}
-                        {item.variantName ? (
-                          <span className="text-slate-400 font-bold"> · {item.variantName}</span>
-                        ) : null}
-                      </div>
-                      <div className="text-xs text-slate-400 font-semibold mt-0.5">
-                        <span className="font-mono">{formatCents(Math.round((item.unitPrice + item.deposit) * 100))}</span>
-                        {item.deposit > 0 && (
-                          <span className="text-blue-400"> (inkl. {formatCents((item as any).depositCents ?? Math.round(((item as any).deposit ?? 0) * 100))} Pfand)</span>
-                        )}
-                        {' · offen: '}
-                        <span className="font-mono">{item.totalUnpaidQty}</span>
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleItem(item.orderItemId)}
+                        className="flex-1 min-w-0 pr-2 text-left"
+                      >
+                        <div className="font-extrabold text-sm sm:text-base text-white truncate">
+                          {item.productName}
+                          {item.variantName ? <span className="text-slate-400 font-bold"> · {item.variantName}</span> : null}
+                        </div>
+                        <div className="text-xs text-slate-400 font-semibold mt-0.5">
+                          <span className="font-mono">{formatCents(item.unitPriceCents + item.depositCents)}</span>
+                          {item.depositCents > 0 && (
+                            <span className="text-blue-400"> (inkl. {formatCents(item.depositCents)} Pfand)</span>
+                          )}
+                          {' · offen: '}
+                          <span className="font-mono text-white">{item.totalUnpaidQty}</span>
+                        </div>
+                      </button>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => updateItemQty(item.orderItemId, -1)}
-                        className="touch-target w-12 h-12 flex items-center justify-center bg-slate-800 border border-slate-700 rounded-lg text-slate-200 font-bold text-2xl active:scale-95"
-                      >
-                        −
-                      </button>
-                      <span className="w-10 text-center font-black font-mono text-xl text-emerald-400">
-                        {item.selectedQty}
-                      </span>
-                      <button
-                        onClick={() => updateItemQty(item.orderItemId, 1)}
-                        className="touch-target w-12 h-12 flex items-center justify-center bg-blue-600 rounded-lg text-white font-bold text-2xl active:scale-95"
-                      >
-                        +
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => updateItemQty(item.orderItemId, -1)}
+                          className="w-11 h-11 flex items-center justify-center bg-slate-800 border border-slate-700 rounded-xl text-slate-200 font-bold text-xl active:scale-95 touch-manipulation"
+                          aria-label="Weniger"
+                        >
+                          −
+                        </button>
+                        <span className="w-8 text-center font-black font-mono text-lg text-emerald-400">
+                          {item.selectedQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateItemQty(item.orderItemId, 1)}
+                          className="w-11 h-11 flex items-center justify-center bg-blue-600 rounded-xl text-white font-bold text-xl active:scale-95 touch-manipulation"
+                          aria-label="Mehr"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
 
-            {/* Rückpfand Matrix (nur anzeigen wenn Pfand im System aktiv ist) */}
+            {/* Rückpfand Matrix (>=44px Buttons) */}
             {config?.hasActiveDeposit && Array.isArray(config?.depositTiers) && config.depositTiers.length > 0 && (
-              <div className="p-4 rounded-xl bg-slate-900 border border-blue-900/80 space-y-3">
+              <div className="p-3.5 rounded-2xl bg-slate-900 border border-blue-900/80 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-sm font-black text-blue-300">
                     <Coins className="w-5 h-5 text-blue-400" />
-                    <span>Rückpfand (Leergut-Gutschrift)</span>
+                    <span>Rückpfand (Leergut)</span>
                   </div>
                   <div className="text-base font-mono font-black text-amber-400">
-                    {totalReturnDeposit > 0 ? `−${formatCents(Math.round((totalReturnDeposit) * 100))}` : '0,00 €'}
+                    {totalReturnDepositCents > 0 ? `−${formatCents(totalReturnDepositCents)}` : '0,00 €'}
                   </div>
                 </div>
 
-                {/* Grid von Pfandwerten dynamisch aus den Artikeln mit Plus/Minus Zählern */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {config.depositTiers.map(({ unit, label }: { unit: number; label: string }) => {
                     const count = returnDeposits[unit] || 0;
                     return (
                       <div
                         key={unit}
-                        className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between shadow-sm"
+                        className="p-2.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
                       >
-                        <div className="min-w-0 pr-1">
-                          <div className="text-xs font-black text-slate-200">{unit.toFixed(2).replace('.', ',')} €</div>
-                          <div className="text-[10px] text-slate-500 truncate">{label}</div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-slate-100">{unit.toFixed(2).replace('.', ',')} €</div>
+                          <div className="text-[11px] text-slate-400 truncate">{label}</div>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => updateDepositQty(unit, -1)}
                             disabled={count === 0}
-                            className="w-8 h-8 flex items-center justify-center bg-slate-800 hover:bg-slate-700 disabled:opacity-30 border border-slate-700 rounded-xl text-slate-200 font-bold text-lg active:scale-95 transition"
+                            className="w-11 h-11 flex items-center justify-center bg-slate-800 hover:bg-slate-700 disabled:opacity-30 border border-slate-700 rounded-xl text-slate-200 font-bold text-lg touch-manipulation"
                           >
                             −
                           </button>
-                          <span className="w-7 text-center font-black font-mono text-sm text-blue-400">
-                            {count}x
-                          </span>
+                          <span className="w-7 text-center font-black font-mono text-sm text-blue-400">{count}×</span>
                           <button
                             type="button"
                             onClick={() => updateDepositQty(unit, 1)}
-                            className="w-8 h-8 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-xl text-white font-bold text-lg active:scale-95 transition shadow"
+                            className="w-11 h-11 flex items-center justify-center bg-blue-600 hover:bg-blue-500 rounded-xl text-white font-bold text-lg touch-manipulation"
                           >
                             +
                           </button>
@@ -1053,32 +751,24 @@ function WaiterPaymentContent() {
             )}
           </div>
 
-          {/* Leuchtbalken (Spec 5.1) - fest am unteren Rand verankert (Sticky Bottom) */}
-          <div className="shrink-0 border-t border-slate-800 bg-slate-900 p-3 sm:p-4 shadow-[0_-8px_24px_rgba(0,0,0,0.5)] sticky bottom-0 z-20">
-            <div className="flex items-center justify-between mb-3 px-1">
-              <span className="text-xs font-extrabold text-slate-400 uppercase tracking-wider">
-                Zwischenbetrag
-              </span>
-              <span
-                className="font-mono font-extrabold text-emerald-400 leading-none"
-                style={{ fontSize: '32px' }}
-              >
-                {formatCents((checkout as any).amountDueCents ?? Math.round(((checkout as any).amountDue ?? 0) * 100))}
-              </span>
-            </div>
-            <div>
+          <div className="shrink-0 border-t border-slate-800 bg-slate-900 p-3 shadow-2xl safe-bottom">
+            <div className="max-w-3xl mx-auto">
+              <div className="flex items-center justify-between mb-2 px-1">
+                <span className="text-xs font-extrabold text-slate-400 uppercase tracking-wider">Zwischenbetrag</span>
+                <span className="font-mono font-extrabold text-2xl sm:text-3xl text-emerald-400 leading-none">
+                  {formatCents(baseDueCents)}
+                </span>
+              </div>
               <button
+                type="button"
                 onClick={() => {
                   haptic();
                   setStage('METHOD');
                 }}
                 disabled={!hasSelection}
-                className="pos-touch-btn w-full h-16 rounded-2xl font-black text-base sm:text-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 dark:text-white dark:bg-emerald-600 dark:hover:bg-emerald-500 shadow-lg shadow-emerald-950/50 disabled:bg-slate-800 disabled:text-slate-500 flex items-center justify-center gap-2 transition active:scale-98"
+                className="pos-touch-btn w-full min-h-[54px] rounded-2xl font-black text-base bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg disabled:bg-slate-800 disabled:text-slate-500 flex items-center justify-center gap-2 transition active:scale-[0.98]"
               >
-                <span>Weiter zur Zahlart</span>
-                <span className="font-mono opacity-90 text-sm sm:text-base">
-                  ({formatCents((checkout as any).amountDueCents ?? Math.round(((checkout as any).amountDue ?? 0) * 100))})
-                </span>
+                <span>Weiter zur Zahlart ({formatCents(baseDueCents)})</span>
               </button>
             </div>
           </div>
@@ -1087,98 +777,163 @@ function WaiterPaymentContent() {
 
       {/* =========================== STUFE 2: ZAHLART =========================== */}
       {stage === 'METHOD' && (
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 flex flex-col">
-          <div className="text-center mb-5">
-            <div className="text-xs font-extrabold text-slate-400 uppercase tracking-wider">
-              Zu zahlen
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 flex flex-col safe-bottom">
+          <div className="my-auto max-w-3xl w-full mx-auto">
+            <div className="text-center mb-5">
+              <div className="text-xs font-extrabold text-slate-400 uppercase tracking-wider">Zu zahlen</div>
+              <div className="font-mono font-black text-emerald-400 text-4xl sm:text-5xl leading-tight mt-1">
+                {formatCents(dueWithTipCents)}
+              </div>
             </div>
-            <div className="font-mono font-black text-emerald-400 text-5xl leading-tight mt-1">
-              {formatCents((checkout as any).amountDueWithTipCents ?? Math.round(((checkout as any).amountDueWithTip ?? 0) * 100))}
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl w-full mx-auto">
-            {PAYMENT_METHODS.filter((m) => {
-              if (m.id.startsWith('CARD_')) return false; // Nur der einheitliche "Kartenzahlung"-Button
-              if (m.id === 'DISCOUNT' || m.id === 'NON_PAID_STAFF') return false; // In der Bedienansicht entfernt
-              return isPaymentMethodAvailable(m.id, config);
-            }).map((m) => {
-              const Icon = m.icon;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => {
-                    haptic();
-                    if (m.id === 'CASH') {
-                      setPaymentMethod('CASH');
-                      setKeypadValue('');
-                      setStage('CASH');
-                    } else if (m.isCard) {
-                      void startCardPayment('CARD');
-                    } else {
-                      setPaymentMethod(m.id);
-                      setStage('CASH');
-                    }
-                  }}
-                  className="pos-touch-btn flex items-center gap-4 p-5 rounded-xl border text-left shadow-lg"
-                  style={{
-                    backgroundColor: `${m.color}22`,
-                    borderColor: m.color,
-                  }}
-                >
-                  <span
-                    className="w-14 h-14 rounded-xl flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: m.color }}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {PAYMENT_METHODS.filter((m) => {
+                if (m.id.startsWith('CARD_')) return false;
+                if (m.id === 'DISCOUNT' || m.id === 'NON_PAID_STAFF') return false;
+                return isPaymentMethodAvailable(m.id, config);
+              }).map((m) => {
+                const Icon = m.icon;
+                const subtitle =
+                  m.id === 'TOKEN'
+                    ? 'Wertmarke / Gutschein einlösen'
+                    : m.isCard
+                    ? 'Kartenzahlung (Terminal / App)'
+                    : m.isNonPaid
+                    ? 'Ohne Geldfluss (Protokoll)'
+                    : 'Barzahlung mit Rückgeldrechner';
+
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      haptic();
+                      if (m.id === 'CASH') {
+                        setPaymentMethod('CASH');
+                        setGivenCents(0);
+                        setStage('CASH');
+                      } else if (m.isCard) {
+                        void startCardPayment('CARD');
+                      } else {
+                        setPaymentMethod(m.id);
+                        setStage('CASH');
+                      }
+                    }}
+                    className="pos-touch-btn flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl border text-left shadow-lg min-h-[76px]"
+                    style={{ backgroundColor: `${m.color}22`, borderColor: m.color }}
                   >
-                    <Icon className="w-7 h-7 text-white" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block font-black text-lg text-white truncate flex items-center gap-2">
-                      <span>{m.label}</span>
-                      {m.isCard && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                          Beta
-                        </span>
-                      )}
+                    <span
+                      className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: m.color }}
+                    >
+                      <Icon className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
                     </span>
-                    <span className="block text-xs font-semibold text-slate-300">
-                      {m.isCard ? 'Kartenzahlung (Beta: Terminal / App)' : m.isNonPaid ? 'Ohne Geldfluss' : 'Barzahlung'}
+                    <span className="min-w-0">
+                      <span className="block font-black text-base sm:text-lg text-white truncate">{m.label}</span>
+                      <span className="block text-xs font-semibold text-slate-300">{subtitle}</span>
                     </span>
-                  </span>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
-      {/* ====================== STUFE 3: BARGELD-RECHENCENTER ==================== */}
+      {/* ====================== STUFE 3: BARGELD / SONSTIGE ==================== */}
       {stage === 'CASH' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden max-w-2xl w-full mx-auto">
-          {/* Scrollbarer Bereich für Wechselgeld-Rechner und Grund-Eingabe */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
-            {/* Stückelungs-Rechner mit Scheinen (5€–200€), Münzen (1ct–2€) und Ziffernblock */}
+          {/* Kompakte 1-Zeilen-Zusammenfassung (bleibt <64px hoch!) */}
+          <div className="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div>
+              <span className="text-[10px] uppercase font-bold text-slate-400 block">Zu zahlen</span>
+              <span className="font-mono font-black text-xl sm:text-2xl text-emerald-400">
+                {formatCents(dueWithTipCents)}
+              </span>
+              {tipCents > 0 && (
+                <span className="ml-1.5 text-[11px] font-bold text-amber-400">+{formatCents(tipCents)} TG</span>
+              )}
+            </div>
+            {paymentMethod === 'CASH' && (
+              <div className="text-right">
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                  Gegeben: {formatCents(givenCents)}
+                </span>
+                <span
+                  className={`font-mono font-black text-xl sm:text-2xl ${
+                    isCashSufficient && givenCents > 0 ? 'text-amber-400' : 'text-slate-500'
+                  }`}
+                >
+                  Rückgeld: {formatCents(liveChangeCents)}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Scrollbarer Bereich: Trinkgeld-Pfeile + Rückgeldrechner (passt perfekt auf 5" Hoch & Quer!) */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-3">
+            {/* Kompakte Trinkgeld-Aufrunden-Leiste (>=44px Touch) */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => adjustTip(-100)}
+                  disabled={tipCents <= 0}
+                  className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center disabled:opacity-30 touch-manipulation"
+                  aria-label="1 Euro Trinkgeld weniger"
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustTip(100, 100)}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 font-black text-xs flex items-center gap-1 touch-manipulation"
+                >
+                  <ChevronUp className="w-4 h-4" />
+                  <span>+1 €</span>
+                </button>
+              </div>
+
+              <div className="text-center">
+                <div className="text-[10px] uppercase font-bold text-slate-400">Trinkgeld</div>
+                <div className="font-mono font-black text-sm text-amber-400">{formatCents(tipCents)}</div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => adjustTip(50, 50)}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-blue-400 font-black text-xs flex items-center gap-1 touch-manipulation"
+                >
+                  <ChevronUp className="w-4 h-4" />
+                  <span>+50 ct</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustTip(-50)}
+                  disabled={tipCents <= 0}
+                  className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center disabled:opacity-30 touch-manipulation"
+                  aria-label="50 Cent Trinkgeld weniger"
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
             {paymentMethod === 'CASH' && (
               <ChangeCalculator
-                amountDueCents={(checkout as any).amountDueWithTipCents ?? Math.round(checkout.amountDueWithTip * 100)}
-                amountDue={checkout.amountDueWithTip}
-                givenCents={Math.round(givenAmount * 100)}
-                givenAmount={givenAmount}
-                onGivenChange={(val) => {
-                  setKeypadValue(val > 0 ? val.toFixed(2).replace('.', ',') : '');
-                }}
-                defaultExpanded={true}
+                amountDueCents={dueWithTipCents}
+                givenCents={givenCents}
+                onGivenCentsChange={setGivenCents}
                 hideSummary={true}
               />
             )}
 
             {paymentMethod.startsWith('NON_PAID') && (
-              <div className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+              <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3">
                 <div className="flex justify-between text-sm font-bold text-slate-300">
                   <span>Zu buchender Betrag</span>
-                  <span className="font-mono text-amber-400 text-2xl">
-                    {formatCents((checkout as any).amountDueWithTipCents ?? Math.round(((checkout as any).amountDueWithTip ?? 0) * 100))}
-                  </span>
+                  <span className="font-mono text-amber-400 text-xl">{formatCents(dueWithTipCents)}</span>
                 </div>
                 <div>
                   <label className="text-xs font-extrabold text-slate-400 uppercase tracking-wider block mb-1.5">
@@ -1188,30 +943,26 @@ function WaiterPaymentContent() {
                     value={nonPaidReason}
                     onChange={(e) => setNonPaidReason(e.target.value)}
                     placeholder="z. B. Ehrengast, Musiker, Helfer"
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm font-semibold text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full min-h-[46px] bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-semibold text-white"
                   />
                 </div>
               </div>
             )}
           </div>
 
-          {/* Zentraler Kassieren-Button - fest am unteren Rand verankert (Sticky Bottom) */}
-          <div className="p-3 sm:p-4 bg-slate-950/95 backdrop-blur-sm border-t border-slate-800 shrink-0 sticky bottom-0 z-20">
+          <div className="p-2.5 sm:p-3 bg-slate-950 border-t border-slate-800 shrink-0 safe-bottom">
             <button
+              type="button"
               onClick={() => void submitPayment({ printReceipt: false })}
               disabled={
                 isProcessing ||
-                (paymentMethod === 'CASH' && givenAmount > 0 && !isCashSufficient) ||
+                (paymentMethod === 'CASH' && givenCents > 0 && !isCashSufficient) ||
                 (paymentMethod.startsWith('NON_PAID') && !nonPaidReason.trim())
               }
-              className="pos-touch-btn w-full h-16 sm:h-20 rounded-[14px] font-black text-xl flex items-center justify-center gap-3 bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xl shadow-emerald-950/60 disabled:bg-slate-800 disabled:text-slate-500 transition active:scale-95"
+              className="pos-touch-btn w-full min-h-[54px] rounded-2xl font-black text-base sm:text-lg flex items-center justify-center gap-2.5 bg-emerald-600 hover:bg-emerald-500 text-white shadow-xl disabled:bg-slate-800 disabled:text-slate-500 transition active:scale-[0.98]"
             >
-              {isProcessing ? (
-                <RefreshCw className="w-6 h-6 animate-spin" />
-              ) : (
-                <Check className="w-7 h-7" />
-              )}
-              <span>Kassieren {formatCents((checkout as any).amountDueWithTipCents ?? Math.round(((checkout as any).amountDueWithTip ?? 0) * 100))}</span>
+              {isProcessing ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Check className="w-6 h-6 stroke-[3]" />}
+              <span>Kassieren {formatCents(dueWithTipCents)}</span>
             </button>
           </div>
         </div>
@@ -1219,235 +970,191 @@ function WaiterPaymentContent() {
 
       {/* ==================== STUFE 3b: KARTENZAHLUNGS-MONITOR =================== */}
       {stage === 'CARD' && (
-        <div className="flex-1 flex flex-col items-center justify-center p-8 gap-6">
-          <div
-            className={`relative w-36 h-36 rounded-full flex items-center justify-center ${
-              cardStatus === 'WAITING'
-                ? 'status-ring text-blue-400'
-                : cardStatus === 'OK'
-                  ? 'text-emerald-400'
-                  : 'text-rose-400'
-            }`}
-            style={{
-              backgroundColor:
-                cardStatus === 'OK'
-                  ? 'rgba(16,185,129,0.12)'
-                  : cardStatus === 'FAILED'
-                    ? 'rgba(239,68,68,0.12)'
-                    : 'rgba(59,130,246,0.12)',
-            }}
-          >
-            {cardStatus === 'OK' ? (
-              <CheckCircle2 className="w-16 h-16" />
-            ) : cardStatus === 'FAILED' ? (
-              <AlertTriangle className="w-16 h-16" />
-            ) : (
-              <CreditCard className="w-16 h-16" />
-            )}
-          </div>
-
-          <div className="text-center">
-            <div className="font-mono font-black text-4xl text-white">
-              {formatCents((checkout as any).amountDueWithTipCents ?? Math.round(((checkout as any).amountDueWithTip ?? 0) * 100))}
-            </div>
-            <div className="text-base font-bold text-slate-300 mt-2 max-w-md">{cardMessage}</div>
-            {cardAuthCode && (
-              <div className="font-mono text-sm text-emerald-400 mt-1">
-                Autorisierung: {cardAuthCode}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-3 w-full max-w-md">
-            {cardStatus === 'OK' && (
-              <button
-                onClick={() => void submitPayment({ printReceipt: false })}
-                disabled={isProcessing}
-                className="pos-touch-btn flex-1 h-16 rounded-2xl bg-emerald-600 text-white font-black text-base"
-              >
-                Zahlung verbuchen
-              </button>
-            )}
-            {cardStatus === 'FAILED' && (
-              <button
-                onClick={() => void startCardPayment(paymentMethod)}
-                className="pos-touch-btn flex-1 h-16 rounded-2xl bg-blue-600 text-white font-black text-base"
-              >
-                Erneut versuchen
-              </button>
-            )}
-            <button
-              onClick={() => {
-                haptic();
-                setStage('METHOD');
-              }}
-              className="pos-touch-btn flex-1 h-16 rounded-2xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-base"
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col safe-bottom">
+          <div className="my-auto mx-auto flex flex-col items-center gap-5 w-full max-w-md">
+            <div
+              className={`relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center ${
+                cardStatus === 'WAITING'
+                  ? 'status-ring text-blue-400 bg-blue-500/15'
+                  : cardStatus === 'OK'
+                  ? 'text-emerald-400 bg-emerald-500/15'
+                  : 'text-rose-400 bg-rose-500/15'
+              }`}
             >
-              Andere Zahlart
-            </button>
+              {cardStatus === 'OK' ? (
+                <CheckCircle2 className="w-14 h-14" />
+              ) : cardStatus === 'FAILED' ? (
+                <AlertTriangle className="w-14 h-14" />
+              ) : (
+                <CreditCard className="w-14 h-14" />
+              )}
+            </div>
+
+            <div className="text-center">
+              <div className="font-mono font-black text-3xl sm:text-4xl text-white">
+                {formatCents(dueWithTipCents)}
+              </div>
+              <div className="text-sm sm:text-base font-bold text-slate-300 mt-2">{cardMessage}</div>
+              {cardAuthCode && (
+                <div className="font-mono text-xs text-emerald-400 mt-1">Autorisierung: {cardAuthCode}</div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 w-full">
+              {cardStatus === 'OK' && (
+                <button
+                  type="button"
+                  onClick={() => void submitPayment({ printReceipt: false })}
+                  disabled={isProcessing}
+                  className="pos-touch-btn flex-1 min-h-[54px] rounded-2xl bg-emerald-600 text-white font-black text-base"
+                >
+                  Zahlung verbuchen
+                </button>
+              )}
+              {cardStatus === 'FAILED' && (
+                <button
+                  type="button"
+                  onClick={() => void startCardPayment(paymentMethod)}
+                  className="pos-touch-btn flex-1 min-h-[54px] rounded-2xl bg-blue-600 text-white font-black text-base"
+                >
+                  Erneut versuchen
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  haptic();
+                  setStage('METHOD');
+                }}
+                className="pos-touch-btn flex-1 min-h-[54px] rounded-2xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-base"
+              >
+                Andere Zahlart
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* ============================ STUFE 4: ABSCHLUSS ======================== */}
       {stage === 'DONE' && (
-        <div className="flex-1 flex flex-col items-center justify-center p-8 gap-7">
-          <div className="w-28 h-28 rounded-full bg-emerald-950 flex items-center justify-center text-emerald-400">
-            <CheckCircle2 className="w-16 h-16" />
-          </div>
-          <div className="text-center">
-            <div className="text-3xl font-black text-white">Zahlung verbucht</div>
-            {completedInvoice && (
-              <div className="font-mono text-sm text-slate-400 mt-1.5">{completedInvoice}</div>
-            )}
-            {checkout.changeAmount > 0 && (
-              <div className="mt-4">
-                <div className="text-xs font-extrabold uppercase tracking-widest text-amber-300/80">
-                  Rückgeld
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col safe-bottom">
+          <div className="my-auto mx-auto flex flex-col items-center gap-5 w-full max-w-lg">
+            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-emerald-950 flex items-center justify-center text-emerald-400">
+              <CheckCircle2 className="w-12 h-12 sm:w-14 sm:h-14" />
+            </div>
+
+            <div className="text-center">
+              <div className="text-2xl sm:text-3xl font-black text-white">Zahlung verbucht</div>
+              {completedInvoice && (
+                <div className="font-mono text-xs sm:text-sm text-slate-400 mt-1">{completedInvoice}</div>
+              )}
+              {lastPaidSnapshot && (
+                <div className="text-xs text-slate-400 mt-1">
+                  Bezahlt: <strong className="font-mono text-white">{formatCents(lastPaidSnapshot.amountDueWithTipCents)}</strong>
+                  {lastPaidSnapshot.tipCents > 0 && (
+                    <span className="text-amber-400 ml-1">(inkl. {formatCents(lastPaidSnapshot.tipCents)} Trinkgeld)</span>
+                  )}
                 </div>
-                <div
-                  className="font-mono font-extrabold leading-none"
-                  style={{ fontSize: '48px', color: '#F59E0B' }}
-                >
-                  {formatCents((checkout as any).changeAmountCents ?? Math.round(((checkout as any).changeAmount ?? 0) * 100))}
+              )}
+
+              {/* Korrektes Rückgeld aus lastPaidSnapshot (nie mehr Trinkgeld fälschlich als Rückgeld!) */}
+              {lastPaidSnapshot && lastPaidSnapshot.changeCents > 0 && (
+                <div className="mt-4 p-4 rounded-2xl bg-amber-950/50 border-2 border-amber-500/60">
+                  <div className="text-xs font-extrabold uppercase tracking-widest text-amber-300">
+                    Rückgeld herausgeben
+                  </div>
+                  <div className="font-mono font-extrabold text-4xl sm:text-5xl text-amber-400 leading-tight mt-1">
+                    {formatCents(lastPaidSnapshot.changeCents)}
+                  </div>
                 </div>
+              )}
+            </div>
+
+            {isEBonConfigured && config?.isInternetOnline === false && (
+              <div className="w-full flex items-center justify-center gap-2 text-xs text-amber-300 bg-amber-950/50 border border-amber-800 py-2 px-3 rounded-xl">
+                <WifiOff className="w-4 h-4 shrink-0" />
+                <span>eBon offline (kein Internet am Kassenserver)</span>
               </div>
             )}
-          </div>
 
-          {isEBonConfigured && config?.isInternetOnline === false && (
-            <div className="w-full max-w-3xl flex items-center justify-center gap-2 text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 py-2 px-4 rounded-2xl mb-2">
-              <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>E-Bon offline (Keine Internetverbindung am Kassenserver)</span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-3 w-full max-w-3xl justify-center">
-            {isReceiptPrintActive && (
-              <button
-                disabled={!completedPaymentId || receiptPrinted}
-                onClick={() => {
-                  haptic();
-                  if (!completedPaymentId) return;
-                  setReceiptPrinted(true);
-                  void fetch(`/api/payments/${completedPaymentId}/receipt`, { method: 'POST' }).catch(
-                    () => setReceiptPrinted(false)
-                  );
-                }}
-                className="pos-touch-btn flex-1 min-w-[140px] h-20 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black flex flex-col items-center justify-center gap-1 disabled:bg-slate-800 disabled:text-slate-500 transition active:scale-95 shadow"
-              >
-                <Printer className="w-6 h-6" />
-                <span className="text-sm">{receiptPrinted ? 'Beleg gedruckt' : 'Papierbon'}</span>
-              </button>
-            )}
-
-            {/* E-Bon Button: Digitaler Beleg per QR-Code */}
-            {isEBonAvailable && (
-              <button
-                type="button"
-                onClick={openEBonDialog}
-                className="pos-touch-btn flex-1 min-w-[140px] h-20 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex flex-col items-center justify-center gap-1 transition active:scale-95 shadow shadow-emerald-950/60"
-              >
-                <QrCode className="w-6 h-6" />
-                <span className="text-sm">E-Bon (QR-Code)</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => {
-                haptic();
-                router.push('/waiter');
-              }}
-              className="pos-touch-btn flex-1 min-w-[140px] h-20 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black flex flex-col items-center justify-center gap-1 transition active:scale-95"
-            >
-              <Ban className="w-6 h-6" />
-              <span className="text-sm">Kein Beleg</span>
-            </button>
-            <button
-              onClick={() => {
-                haptic();
-                router.push('/waiter');
-              }}
-              className="pos-touch-btn flex-1 min-w-[140px] h-20 rounded-xl bg-emerald-900 hover:bg-emerald-800 border border-emerald-700 text-emerald-100 font-black flex flex-col items-center justify-center gap-1 transition active:scale-95 shadow"
-            >
-              <DoorOpen className="w-6 h-6" />
-              <span className="text-sm">Tisch schließen</span>
-            </button>
-          </div>
-
-          {/* Digitaler E-Bon Dialog */}
-          {showEBonModal && (
-            <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-              <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl max-w-sm w-full shadow-2xl text-center space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <h3 className="font-black text-base text-white flex items-center gap-2">
-                    <Receipt className="w-5 h-5 text-emerald-400" />
-                    <span>Digitaler E-Bon (§ 33)</span>
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowEBonModal(false)}
-                    className="p-1.5 text-slate-400 hover:text-white rounded-xl bg-slate-800"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* QR-Code Ansicht */}
-                <div className="space-y-3">
-                  {eBonQrDataUrl ? (
-                    <div className="bg-white p-3 rounded-xl w-52 h-52 mx-auto flex items-center justify-center shadow-lg border-2 border-slate-700">
-                      <img src={eBonQrDataUrl} alt="E-Bon QR-Code" className="w-full h-full" />
-                    </div>
-                  ) : (
-                    <div className="p-8 bg-slate-950 rounded-xl border border-slate-800 text-slate-400 text-xs flex flex-col items-center justify-center gap-2">
-                      <RefreshCw className="w-5 h-5 animate-spin text-emerald-400" />
-                      <span>Erzeuge QR-Code...</span>
-                    </div>
-                  )}
-                  <p className="text-xs font-bold text-slate-200">
-                    Gast scannt diesen QR-Code mit der normalen Smartphone-Kamera:
-                  </p>
-                  {completedDigitalReceiptUrl && (
-                    <div className="bg-slate-950 p-2 rounded-xl border border-slate-800 font-mono text-[11px] text-emerald-400 break-all select-all">
-                      {completedDigitalReceiptUrl}
-                    </div>
-                  )}
-                </div>
-
+            <div className="flex flex-wrap gap-2.5 w-full justify-center">
+              {isReceiptPrintActive && (
                 <button
                   type="button"
-                  onClick={() => setShowEBonModal(false)}
-                  className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-xs"
+                  disabled={!completedPaymentId || receiptPrinted}
+                  onClick={() => {
+                    haptic();
+                    if (!completedPaymentId) return;
+                    setReceiptPrinted(true);
+                    void fetch(`/api/payments/${completedPaymentId}/receipt`, { method: 'POST' }).catch(() =>
+                      setReceiptPrinted(false)
+                    );
+                  }}
+                  className="pos-touch-btn flex-1 min-w-[130px] min-h-[72px] rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black flex flex-col items-center justify-center gap-1 disabled:bg-slate-800 disabled:text-slate-500"
                 >
-                  Schließen
+                  <Printer className="w-5 h-5" />
+                  <span className="text-xs sm:text-sm">{receiptPrinted ? 'Beleg gedruckt' : 'Papierbon'}</span>
                 </button>
-              </div>
-            </div>
-          )}
+              )}
 
-          {items.some((i) => i.selectedQty < i.totalUnpaidQty) && (
-            <button
-              onClick={() => {
-                haptic();
-                setCompletedInvoice(null);
-                setCompletedPaymentId(null);
-                setReceiptPrinted(false);
-                setKeypadValue('');
-                setReturnDeposits({ 0.5: 0, 1.0: 0, 2.0: 0, 3.0: 0, 5.0: 0 });
-                setStage('SPLIT');
-                void fetchTableOrders();
-              }}
-              className="pos-touch-btn w-full max-w-3xl h-16 rounded-[14px] bg-amber-600 hover:bg-amber-500 text-white font-black text-base shadow-xl flex items-center justify-center gap-2.5 transition active:scale-95"
-            >
-              <RefreshCw className="w-5 h-5" />
-              <span>Nächsten Gast am selben Tisch kassieren (Rest abrechnen)</span>
-            </button>
-          )}
+              {isEBonAvailable && completedDigitalReceiptUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic();
+                    setShowEBonModal(true);
+                  }}
+                  className="pos-touch-btn flex-1 min-w-[130px] min-h-[72px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex flex-col items-center justify-center gap-1"
+                >
+                  <QrCode className="w-5 h-5" />
+                  <span className="text-xs sm:text-sm">eBon (QR-Code)</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  haptic();
+                  router.push('/waiter');
+                }}
+                className="pos-touch-btn flex-1 min-w-[130px] min-h-[72px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-black flex flex-col items-center justify-center gap-1"
+              >
+                <DoorOpen className="w-5 h-5 text-emerald-400" />
+                <span className="text-xs sm:text-sm">Zurück zu Tischen</span>
+              </button>
+            </div>
+
+            {lastPaidSnapshot?.hasRemainingItems && (
+              <button
+                type="button"
+                onClick={() => {
+                  haptic();
+                  setCompletedInvoice(null);
+                  setCompletedPaymentId(null);
+                  setReceiptPrinted(false);
+                  setGivenCents(0);
+                  setLastPaidSnapshot(null);
+                  setReturnDeposits({ 0.5: 0, 1.0: 0, 2.0: 0, 3.0: 0, 5.0: 0 });
+                  setStage('SPLIT');
+                  void fetchTableOrders();
+                }}
+                className="pos-touch-btn w-full min-h-[54px] rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center gap-2"
+              >
+                <RefreshCw className="w-5 h-5" />
+                <span>Nächsten Gast am Tisch kassieren</span>
+              </button>
+            )}
+          </div>
+
+          <EbonQrModal
+            isOpen={showEBonModal}
+            receiptUrl={completedDigitalReceiptUrl}
+            invoiceNumber={completedInvoice}
+            onClose={() => setShowEBonModal(false)}
+          />
         </div>
       )}
 
-      {/* Bestellverlauf Modal (Schreibgeschützt) */}
       <WaiterOrderHistoryModal
         isOpen={showHistoryModal}
         onClose={() => setShowHistoryModal(false)}
@@ -1463,7 +1170,7 @@ function WaiterPaymentPageInner() {
       fallback={
         <div className="flex-1 flex items-center justify-center bg-slate-950 text-slate-400">
           <RefreshCw className="w-6 h-6 animate-spin mr-2" />
-          <span>Lade Kassiermaske...</span>
+          <span>Lade Kassiermaske …</span>
         </div>
       }
     >
@@ -1472,10 +1179,6 @@ function WaiterPaymentPageInner() {
   );
 }
 
-/**
- * Session-Gate: prueft beim Laden, ob an dieser Station eine gueltige
- * Anmeldung besteht, und zeigt sonst sofort das PIN-Pad.
- */
 export default function WaiterPaymentPage() {
   return (
     <StationGate station="WAITER" label="Kassieren" allow={['WAITER', 'POS_CASHIER']}>

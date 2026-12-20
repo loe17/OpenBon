@@ -10,11 +10,10 @@
 
 export type PaymentMethod =
   | 'CASH'
+  | 'CASH_REFUND'
   | 'CARD_SUMUP'
   | 'CARD_VRPAY'
   | 'CARD_SPARKASSE'
-  | 'CARD_ZETTLE'
-  | 'CARD_STRIPE'
   | 'CARD_TERMINAL'
   | 'TOKEN'
   | 'NON_PAID_STAFF'
@@ -56,10 +55,17 @@ export interface EventConfigDTO {
   taxRateReduced: number;
   trainingMode: boolean;
   trayMaxItems: number;
-  adminPin: string;
-  posPin: string;
-  kitchenPin: string;
-  waiterPin: string;
+  adminPin?: string;
+  posPin?: string;
+  kitchenPin?: string;
+  waiterPin?: string;
+  hasAdminPin?: boolean;
+  hasPosPin?: boolean;
+  hasKitchenPin?: boolean;
+  hasWaiterPin?: boolean;
+  hasVrPayApiKey?: boolean;
+  hasZvtPassword?: boolean;
+  hasWebhostingSyncToken?: boolean;
   enableVirtualPrinters: boolean;
   enableTax?: boolean;
   enableCourses?: boolean;
@@ -133,8 +139,6 @@ export interface EventConfigDTO {
   cardVrPayEnabled?: boolean;
   cardSparkasseEnabled?: boolean;
   cardZvtEnabled?: boolean;
-  cardStripeEnabled?: boolean;
-  cardZettleEnabled?: boolean;
   datevConsultantNumber?: string | null;
   datevClientNumber?: string | null;
   datevCashAccount?: string | null;
@@ -144,23 +148,15 @@ export interface EventConfigDTO {
   vrPayApiKey?: string | null;
   vrPayTerminalId: string | null;
   sparkasseMerchantId: string | null;
-  stripeSecretKey?: string | null;
-  stripePublishableKey?: string | null;
-  stripeLocationId?: string | null;
   zvtHost: string | null;
   zvtPort: number;
-  zvtPassword: string;
+  zvtPassword?: string;
   baseUrl: string;
   webhostingSyncToken?: string | null;
   initialPinSet?: boolean;
   needsSetup?: boolean;
   tseProvider: string;
   tseSerialNumber: string | null;
-  licenseKey: string;
-  haRole: string;
-  haPartnerUrl: string | null;
-  haAutoFailover: boolean;
-  haAutoFailback?: boolean;
   tokenSequence: number;
   invoiceSequence: number;
   orderSequence: number;

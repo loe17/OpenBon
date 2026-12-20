@@ -3,20 +3,19 @@ import { logSystemActionSafe } from '@/lib/action-logger';
 import prisma from '@/lib/db';
 import networkSpooler from '@/lib/printer/network-spooler';
 import { EscPosBuilder } from '@/lib/printer/escpos-builder';
-import haService from '@/lib/ha/ha-service';
 import { getOrCreateOpenPeriod } from '@/lib/register-period';
 import { requireApiAuth } from '@/lib/api-guard';
-import { toCents } from '@/lib/pricing';
+import { resolveMoneyCents } from '@/lib/pricing';
 import { verifyPinHash } from '@/lib/auth-pin';
+import {
+  checkLayeredRateLimit,
+  registerLayeredFailure,
+  resetLayeredRateLimit,
+  getClientKey,
+} from '@/lib/rate-limiter';
 
-/**
- * Spec 6.8: Kassenbuch & Geldbewegungen.
- * CASH_IN  = Wechselgeld-Vorschuss bei Schichtbeginn
- * CASH_OUT = Zwischenabgabe in den Tresor
- * Jede Bewegung wird quittiert (Belegdruck).
- */
 export async function GET(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -32,8 +31,12 @@ export async function GET(req: Request) {
       orderBy: { createdAt: 'desc' },
     });
 
-    const cashInCents = movements.filter((m) => m.type === 'CASH_IN' && !m.isTraining).reduce((s, m) => s + m.amountCents, 0);
-    const cashOutCents = movements.filter((m) => m.type === 'CASH_OUT' && !m.isTraining).reduce((s, m) => s + m.amountCents, 0);
+    const cashInCents = movements
+      .filter((m) => m.type === 'CASH_IN' && !m.isTraining)
+      .reduce((s, m) => s + m.amountCents, 0);
+    const cashOutCents = movements
+      .filter((m) => m.type === 'CASH_OUT' && !m.isTraining)
+      .reduce((s, m) => s + m.amountCents, 0);
 
     return NextResponse.json({
       periodId: period?.id ?? null,
@@ -50,16 +53,23 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER']);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
+
+  const rlKey = getClientKey(req, 'cash-movement-pin');
+  const rl = checkLayeredRateLimit(rlKey, 'POS');
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `Zu viele PIN-Fehlversuche. Bitte ${rl.remainingSeconds}s warten.` },
+      { status: 429 }
+    );
+  }
 
   try {
     const body = (await req.json()) as {
       type?: 'CASH_IN' | 'CASH_OUT';
       amount?: number;
+      amountCents?: number;
       reason?: string;
       waiterName?: string;
       deviceId?: string;
@@ -73,16 +83,21 @@ export async function POST(req: Request) {
     }
 
     const pin = (body.pin || '').trim();
-    // M3.2: verifyPinHash unterstuetzt PBKDF2-Hashes UND historische Klartexte.
     if (!verifyPinHash(pin, config.adminPin) && !verifyPinHash(pin, config.posPin)) {
+      const attempt = registerLayeredFailure(rlKey, 'POS');
       return NextResponse.json(
-        { error: 'Geldbewegungen nur mit Admin- oder Kassen-PIN möglich.' },
+        {
+          error: attempt.locked
+            ? `Zu viele Fehlversuche. Gesperrt für ${attempt.remainingSeconds}s.`
+            : 'Geldbewegungen nur mit Admin- oder Kassen-PIN möglich.',
+        },
         { status: 403 }
       );
     }
+    resetLayeredRateLimit(rlKey, 'POS');
 
     const type = body.type === 'CASH_OUT' ? 'CASH_OUT' : 'CASH_IN';
-    const amountCents = toCents(Number((body as any).amount || ((body as any).amountCents || 0) / 100 || 0));
+    const amountCents = resolveMoneyCents(body.amountCents, body.amount);
     if (!Number.isFinite(amountCents) || amountCents <= 0) {
       return NextResponse.json({ error: 'Betrag muss größer als 0 sein.' }, { status: 400 });
     }
@@ -99,13 +114,12 @@ export async function POST(req: Request) {
         type,
         amountCents,
         reason,
-        waiterName: body.waiterName || 'Kasse',
+        waiterName: body.waiterName || auth.session.waiterName || 'Kasse',
         deviceId: body.deviceId || null,
         isTraining: config.trainingMode,
       },
     });
 
-    // Quittungsdruck
     if (body.printReceipt !== false) {
       const printer = await prisma.printer.findFirst({ where: { isActive: true } });
       if (printer) {
@@ -123,14 +137,11 @@ export async function POST(req: Request) {
         );
         await networkSpooler.sendRawBuffer(printer, rawBuffer, textRepresentation);
 
-        // Kassenlade beim Einlegen/Entnehmen von Bargeld oeffnen
         if (!printer.isVirtual) {
           await networkSpooler.openDrawer(printer);
         }
       }
     }
-
-    await haService.logMutation('CASH_MOVEMENT', movement.id, 'INSERT', movement);
 
     if (global.io) {
       global.io.emit('cashbook:updated', movement);
@@ -139,8 +150,8 @@ export async function POST(req: Request) {
     await logSystemActionSafe(() => ({
       action: 'CASH_MOVEMENT',
       category: 'CASHBOOK',
-      actor: movement.waiterName || auth.session.waiterName || auth.session.role,
-      details: `${movement.type}: ${((movement as any).amountCents / 100).toFixed(2)} € – ${movement.reason}`,
+      actor: auth.session.waiterName || auth.session.role,
+      details: `${movement.type}: ${(movement.amountCents / 100).toFixed(2)} € – ${movement.reason}`,
       metadata: {
         movementId: movement.id,
         type: movement.type,

@@ -152,7 +152,7 @@ export const CreatePaymentSchema = z.object({
  */
 export const AtomicCheckoutSchema = z.object({
   orderType: z
-    .enum(['COUNTER_DIRECT', 'COUNTER_VOUCHER', 'DIRECT_SALE', 'VOUCHER', 'KIOSK'])
+    .enum(['COUNTER_DIRECT', 'COUNTER_VOUCHER', 'COUNTER_DUAL', 'DIRECT_SALE', 'VOUCHER', 'KIOSK'])
     .default('COUNTER_DIRECT'),
   source: z.enum(['WAITER', 'GUEST_QR', 'KIOSK', 'POS_CASHIER']).default('POS_CASHIER'),
   tableId: z.string().nullable().optional(),

@@ -4,9 +4,8 @@ import { Prisma } from '@prisma/client';
 import prisma from '@/lib/db';
 import TicketSplitter from '@/lib/printer/ticket-splitter';
 import networkSpooler from '@/lib/printer/network-spooler';
-import haService from '@/lib/ha/ha-service';
-import { getEffectiveProductPrice, toCents } from '@/lib/pricing';
-import { computeCheckout, findSplit, round2 } from '@/lib/pricing';
+import { getEffectiveProductPrice, toCents, resolveMoneyCents } from '@/lib/pricing';
+import { computeCheckout, findSplit } from '@/lib/pricing';
 import { checkAndTriggerLowStockAlert } from '@/lib/low-stock-notifier';
 import { validateBody, AtomicCheckoutSchema } from '@/lib/validations/schemas';
 import { getOrCreateOpenPeriod } from '@/lib/register-period';
@@ -26,11 +25,8 @@ import { resolveOrderItem } from '@/lib/product-resolve';
  * mit Bestandsabzug ohne Zahlung noch eine Zahlung ohne Bon.
  */
 export async function POST(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     const validation = await validateBody(req, AtomicCheckoutSchema);
@@ -48,6 +44,7 @@ export async function POST(req: Request) {
 
     const isCounterOrKiosk =
       normalizedOrderType === 'COUNTER_VOUCHER' ||
+      normalizedOrderType === 'COUNTER_DUAL' ||
       normalizedOrderType === 'COUNTER_DIRECT' ||
       normalizedOrderType === 'KIOSK';
 
@@ -57,15 +54,9 @@ export async function POST(req: Request) {
     // Kassenperiode VOR der Transaktion oeffnen (nutzt eigene Connection)
     const period = await getOrCreateOpenPeriod();
 
-    // 1. Produkte ausserhalb der Transaktion laden (nur lesend)
-    const productIds = body.items.map((i) => i.productId);
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds } },
-      include: { stockItem: true, variants: true, options: true },
-    });
-    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productIds = Array.from(new Set(body.items.map((i) => i.productId)));
 
-    // 2. Alles in EINER Transaktion: Sequenzen, Bestand, Order, Payment, Tisch
+    // 2. Alles atomar in EINER Transaktion: Sequenzen, aktueller Bestand, Order, Payment, Tisch
     const result = await prisma.$transaction(async (tx) => {
       if (idempotencyKey) {
         const existing = await tx.idempotencyKey.findUnique({
@@ -75,6 +66,12 @@ export async function POST(req: Request) {
           return { isReplay: true, response: JSON.parse(existing.responseJson), statusCode: existing.statusCode };
         }
       }
+
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: { stockItem: true, variants: true, options: true },
+      });
+      const productMap = new Map(products.map((p) => [p.id, p]));
 
       const config = await tx.eventConfig.update({
         where: { id: 'default' },
@@ -170,13 +167,16 @@ export async function POST(req: Request) {
         });
 
         if (prod.stockItem && !config.trainingMode) {
-          const newQty = Math.max(0, prod.stockItem.currentQuantity - item.quantity);
-          await tx.stockItem.update({
+          const freshStock = await tx.stockItem.findUnique({ where: { id: prod.stockItem.id } });
+          if (freshStock && freshStock.currentQuantity < item.quantity) {
+            throw new Error(`Artikel "${prod.name}" ist leider ausverkauft oder nicht mehr ausreichend verfügbar!`);
+          }
+          const updatedStock = await tx.stockItem.update({
             where: { id: prod.stockItem.id },
-            data: { currentQuantity: newQty },
+            data: { currentQuantity: { decrement: item.quantity } },
           });
 
-          if (newQty === 0 && prod.stockItem.isAutoDeactivate) {
+          if (updatedStock.currentQuantity <= 0 && prod.stockItem.isAutoDeactivate) {
             await tx.product.update({
               where: { id: prod.id },
               data: { status: 'INACTIVE', isSoldOut: true },
@@ -185,12 +185,13 @@ export async function POST(req: Request) {
         }
 
         if (prod.trackStock && !config.trainingMode) {
-          const newStockQty = Math.max(0, (prod.stockQuantity ?? 0) - item.quantity);
+          const freshProd = await tx.product.findUnique({ where: { id: prod.id }, select: { stockQuantity: true } });
+          const nextStockQty = Math.max(0, (freshProd?.stockQuantity ?? 0) - item.quantity);
           await tx.product.update({
             where: { id: prod.id },
             data: {
-              stockQuantity: newStockQty,
-              isSoldOut: newStockQty === 0 ? true : prod.isSoldOut,
+              stockQuantity: nextStockQty,
+              isSoldOut: nextStockQty === 0 ? true : prod.isSoldOut,
             },
           });
         }
@@ -248,7 +249,7 @@ export async function POST(req: Request) {
         },
       });
 
-      // Cent-genau auf Basis der autoritativen Positionen abrechnen (Lib in Euro -> /100 Brücke)
+      // Cent-genau auf Basis der autoritativen Positionen abrechnen (Cents-Felder vorrangig!)
       const checkout = computeCheckout({
         lines: createdOrder.items.map((i) => ({
           unitPriceCents: i.unitPriceCents,
@@ -256,12 +257,12 @@ export async function POST(req: Request) {
           quantity: i.quantity,
           taxRate: i.taxRate,
         })),
-        returnDepositAmount: 0,
-        discountAmount: body.discountAmount ?? 0,
-        surchargeFixed: 0,
+        returnDepositCents: 0,
+        discountCents: resolveMoneyCents(body.discountAmountCents, body.discountAmount),
+        surchargeFixedCents: 0,
         surchargePercent: 0,
-        tipAmount: body.tipAmount ?? 0,
-        givenAmount: body.givenAmount ?? undefined,
+        tipCents: resolveMoneyCents(body.tipAmountCents, body.tipAmount),
+        givenCents: resolveMoneyCents(body.givenAmountCents, body.givenAmount),
       });
 
       // Trinkgeld-Aufteilung nach Profil des Kassierers (falls vorhanden)
@@ -367,16 +368,31 @@ export async function POST(req: Request) {
       }
     }
 
-    // Kuechen-/Schankbons drucken (async ACK: PENDING bis Spooler-ACK via print:acked)
+    // Bon-/Wertmarken- & Kuechen-/Schankdruck je nach Ausgabe-Modus (COUNTER_DIRECT / COUNTER_VOUCHER / COUNTER_DUAL)
     try {
-      if (body.source === 'POS_CASHIER' && body.targetPrinterId) {
-        const cashierPrinter = await prisma.printer.findUnique({ where: { id: body.targetPrinterId } });
+      const shouldPrintVoucher =
+        normalizedOrderType === 'COUNTER_VOUCHER' || normalizedOrderType === 'COUNTER_DUAL';
+      const shouldRouteToKitchen =
+        normalizedOrderType === 'COUNTER_DUAL' ||
+        normalizedOrderType === 'KIOSK' ||
+        (body.source !== 'POS_CASHIER' && normalizedOrderType !== 'COUNTER_VOUCHER');
+
+      if (shouldPrintVoucher) {
+        const cashierPrinter =
+          (body.targetPrinterId
+            ? await prisma.printer.findUnique({ where: { id: body.targetPrinterId } })
+            : null) || (await prisma.printer.findFirst({ where: { isActive: true } }));
+
         if (cashierPrinter && cashierPrinter.isActive) {
           const { formatWaiterLabel } = await import('@/lib/waiter-number');
           const ticketData: TicketData = {
-            title: 'KASSENBON',
+            title:
+              normalizedOrderType === 'COUNTER_DUAL'
+                ? `GUTSCHEIN / ABHOLBON #${order.tokenNumber ?? order.orderNumber}`
+                : `WERTMARKE #${order.tokenNumber ?? order.orderNumber}`,
             orderNumber: order.orderNumber,
-            tableLabel: 'Kasse',
+            tokenNumber: order.tokenNumber ?? undefined,
+            tableLabel: order.tokenNumber ? `Marke #${order.tokenNumber}` : 'Kasse',
             tableFontSize: 3,
             itemFontSize: 2,
             optionsFontSize: 1,
@@ -389,6 +405,7 @@ export async function POST(req: Request) {
               unitPriceCents: i.unitPriceCents,
               depositCents: i.depositCents ?? 0,
               variantName: i.variantName,
+              note: i.customizationText || undefined,
             })),
             isTraining: order.isTraining,
             enableTax: Boolean(config?.enableTax),
@@ -404,9 +421,10 @@ export async function POST(req: Request) {
             global.io.emit('print:queued', { orderId: order.id, jobIds: [prnRes.jobId] });
           }
         }
-      } else {
+      }
+
+      if (shouldRouteToKitchen) {
         if (config?.kdsControlsPrinting) {
-          // KDS steuert den Druck: Bon-Druck wird zurückgehalten, bis die Küche bestätigt
           await prisma.orderItem.updateMany({
             where: { orderId: order.id, printStatus: 'PENDING' },
             data: { printStatus: 'HELD' },
@@ -415,7 +433,12 @@ export async function POST(req: Request) {
           const { jobIds } = await TicketSplitter.routeAndPrintOrder({
             id: order.id,
             orderNumber: order.orderNumber,
-            tableLabel: order.source === 'POS_CASHIER' ? 'Kasse' : (order.table?.label || (order.tokenNumber ? `Abholmarke #${order.tokenNumber}` : 'Theke')),
+            tableLabel:
+              order.tokenNumber
+                ? `Abholmarke #${order.tokenNumber}`
+                : order.source === 'POS_CASHIER'
+                ? 'Kasse'
+                : order.table?.label || 'Theke',
             waiterName: order.waiterName,
             tokenNumber: order.tokenNumber,
             isTraining: order.isTraining,
@@ -523,10 +546,6 @@ export async function POST(req: Request) {
     await deductTapVolumeForItems(
       order.items.map((i: any) => ({ productId: i.productId, quantity: i.quantity }))
     ).catch(() => undefined);
-
-    // HA-Replikationslog + WebSocket
-    await haService.logMutation('ORDER', order.id, 'INSERT', order);
-    await haService.logMutation('PAYMENT', payment.id, 'INSERT', payment);
 
     if (global.io) {
       global.io.emit('order:new', order);

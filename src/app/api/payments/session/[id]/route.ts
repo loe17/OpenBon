@@ -1,14 +1,13 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/db';
-import PaymentAdapterRegistry from '@/lib/payment/adapters/registry';
 import { logSystemActionSafe } from '@/lib/action-logger';
 import { requireApiAuth } from '@/lib/api-guard';
-import type { ProviderConfiguration } from '@/lib/payment/types';
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
+  if (!auth.ok) return auth.response;
+
   try {
-    const auth = await requireApiAuth(req);
-    if (!auth.ok) return auth.response;
     const session = await prisma.paymentSession.findUnique({
       where: { id: params.id },
     });
@@ -22,39 +21,17 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       amountCents: s.amountCents,
       currency: s.currency,
       provider: s.provider,
+      authCode: s.authCode,
       resolvedAt: s.resolvedAt,
       expiresAt: s.expiresAt,
     });
 
-    // Lazy Timeout Prüfung
     if (session.status === 'PENDING' && new Date() > session.expiresAt) {
       const updated = await prisma.paymentSession.update({
         where: { id: session.id },
         data: { status: 'TIMEOUT', resolvedAt: new Date() },
       });
       return NextResponse.json(toMinimal(updated));
-    }
-
-    // Falls Provider einen aktiven Status-Check anbietet (z. B. Stripe)
-    if (session.status === 'PENDING') {
-      const adapter = PaymentAdapterRegistry.getAdapter(session.provider);
-      if (adapter && typeof adapter.checkStatus === 'function') {
-        const config = await prisma.eventConfig.findUnique({ where: { id: 'default' } });
-        if (config) {
-          const providerConfig: ProviderConfiguration = {
-            type: session.provider as any,
-            stripeSecretKey: config.stripeSecretKey,
-          };
-          const liveStatus = await adapter.checkStatus(session.id, providerConfig);
-          if (liveStatus !== 'PENDING') {
-            const updated = await prisma.paymentSession.update({
-              where: { id: session.id },
-              data: { status: liveStatus, resolvedAt: new Date() },
-            });
-            return NextResponse.json(toMinimal(updated));
-          }
-        }
-      }
     }
 
     return NextResponse.json(toMinimal(session));
@@ -67,6 +44,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 }
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
+  if (!auth.ok) return auth.response;
+
   try {
     const session = await prisma.paymentSession.findUnique({
       where: { id: params.id },
@@ -80,11 +60,6 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const { action, authCode, reason } = body;
 
     if (action === 'CANCEL') {
-      // N2.2: Auch das Abbrechen erfordert Personal-Session; Actor = echte
-      // Station statt Client-Angabe.
-      const cancelAuth = await requireApiAuth(req);
-      if (!cancelAuth.ok) return cancelAuth.response;
-
       const updated = await prisma.paymentSession.update({
         where: { id: session.id },
         data: {
@@ -94,7 +69,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         },
       });
 
-      const cancelledBy = cancelAuth.session.waiterName || cancelAuth.session.role;
+      const cancelledBy = auth.session.waiterName || auth.session.role;
       await logSystemActionSafe(() => ({
         action: 'CONFIG_CHANGED',
         category: 'SALES',
@@ -113,16 +88,66 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       return NextResponse.json(updated);
     }
 
-    // M1.2 Kassierer-Bestaetigung / Companion-Terminal Bestaetigung
-    if (action === 'CONFIRM_REPORTED' || action === 'CONFIRM_SUCCESS') {
-      const auth = await requireApiAuth(req);
-      if (!auth.ok) return auth.response;
-
-      if (action === 'CONFIRM_REPORTED' && session.status !== 'REPORTED_SUCCESS') {
+    // Kassierer-Bestaetigung einer App-to-App-Meldung (nur REPORTED_SUCCESS)
+    if (action === 'CONFIRM_REPORTED') {
+      if (session.status !== 'REPORTED_SUCCESS') {
         return NextResponse.json(
           {
             error: `Bestätigung nicht möglich: Session ist im Status ${session.status}, nicht REPORTED_SUCCESS.`,
           },
+          { status: 409 }
+        );
+      }
+
+      const updated = await prisma.paymentSession.update({
+        where: { id: session.id },
+        data: {
+          status: 'SUCCESS',
+          authCode: authCode || session.authCode || 'CASHIER_CONFIRMED',
+          resolvedAt: new Date(),
+        },
+      });
+
+      const confirmedBy = auth.session.waiterName || auth.session.role;
+      await logSystemActionSafe(() => ({
+        action: 'PAYMENT_COMPLETED',
+        category: 'SALES',
+        actor: confirmedBy,
+        details: `Kartenzahlung (${session.provider}) über ${(session.amountCents / 100).toFixed(2)} € bestätigt.`,
+        metadata: {
+          sessionId: session.id,
+          provider: session.provider,
+          amountCents: session.amountCents,
+          orderId: session.orderId,
+          tableId: session.tableId,
+        },
+      }));
+
+      if (global.io) {
+        global.io.emit('payment:completed', {
+          sessionId: updated.id,
+          orderId: updated.orderId,
+          tableId: updated.tableId,
+          amountCents: updated.amountCents,
+          amount: updated.amountCents / 100,
+          status: 'SUCCESS',
+        });
+      }
+
+      return NextResponse.json(updated);
+    }
+
+    // Companion-Terminal-Quittierung (nur ADMIN oder POS_CASHIER, nicht WAITER/KITCHEN)
+    if (action === 'CONFIRM_SUCCESS') {
+      if (auth.session.role !== 'ADMIN' && auth.session.role !== 'POS_CASHIER') {
+        return NextResponse.json(
+          { error: 'Direkte Terminal-Quittierung erfordert die Rolle Kasse (POS) oder Admin.' },
+          { status: 403 }
+        );
+      }
+      if (session.status !== 'PENDING' && session.status !== 'REPORTED_SUCCESS') {
+        return NextResponse.json(
+          { error: `Session im Status ${session.status} kann nicht bestätigt werden.` },
           { status: 409 }
         );
       }
@@ -141,14 +166,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         action: 'PAYMENT_COMPLETED',
         category: 'SALES',
         actor: confirmedBy,
-        details: `Kartenzahlung (${session.provider}) über ${(session.amountCents / 100).toFixed(2)} € am Terminal bestätigt.`,
-        metadata: {
-          sessionId: session.id,
-          provider: session.provider,
-          amountCents: session.amountCents,
-          orderId: session.orderId,
-          tableId: session.tableId,
-        },
+        details: `Kartenzahlung (${session.provider}) über ${(session.amountCents / 100).toFixed(2)} € am Companion-Terminal quittiert.`,
+        metadata: { sessionId: session.id, provider: session.provider, amountCents: session.amountCents },
       }));
 
       if (global.io) {
@@ -156,6 +175,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           sessionId: updated.id,
           orderId: updated.orderId,
           tableId: updated.tableId,
+          amountCents: updated.amountCents,
           amount: updated.amountCents / 100,
           status: 'SUCCESS',
         });
@@ -164,10 +184,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       return NextResponse.json(updated);
     }
 
-    // M1.2 NOTFALL-OVERRIDE jetzt ADMIN-only (bisher ohne Rollenpruefung).
+    // Admin-Notfall-Override
     if (action === 'MANUAL_CONFIRM') {
-      const adminAuth = await requireApiAuth(req, ['ADMIN']);
-      if (!adminAuth.ok) return adminAuth.response;
+      if (auth.session.role !== 'ADMIN') {
+        return NextResponse.json({ error: 'Manuelle Freigabe ist nur für Administratoren zulässig.' }, { status: 403 });
+      }
 
       const updated = await prisma.paymentSession.update({
         where: { id: session.id },
@@ -179,17 +200,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         },
       });
 
-      const confirmedBy = adminAuth.session.waiterName || 'Admin';
+      const confirmedBy = auth.session.waiterName || 'Admin';
       await logSystemActionSafe(() => ({
         action: 'PAYMENT_COMPLETED',
         category: 'SALES',
         actor: confirmedBy,
-        details: `Kartenzahlung ${session.id} vom Admin manuell mit Autorisierungscode bestätigt.`,
-        metadata: {
-          sessionId: session.id,
-          provider: session.provider,
-          amountCents: session.amountCents,
-        },
+        details: `Kartenzahlung ${session.id} vom Admin manuell bestätigt.`,
+        metadata: { sessionId: session.id, provider: session.provider, amountCents: session.amountCents },
       }));
 
       if (global.io) {
@@ -197,6 +214,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           sessionId: updated.id,
           orderId: updated.orderId,
           tableId: updated.tableId,
+          amountCents: updated.amountCents,
           amount: updated.amountCents / 100,
         });
       }

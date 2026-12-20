@@ -1,102 +1,79 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useSocket } from '@/components/providers/socket-provider';
-import QRCode from 'qrcode';
-import { formatCents, formatCurrency, generateIdempotencyKey } from '@/lib/utils';
+import { formatCents, generateIdempotencyKey } from '@/lib/utils';
 import { triggerHapticFeedback } from '@/lib/socket-client';
 import { buildReceiptUrl } from '@/lib/digital-receipt-url';
 import {
-  Ticket,
   Plus,
   Minus,
   Trash2,
-  Check,
-  CreditCard,
   Banknote,
-  Percent,
-  Sparkles,
-  DoorOpen,
   Receipt,
   Printer,
-  User,
   Ban,
-  LayoutList,
-  ShieldAlert,
-  Filter,
-  AlertCircle,
   QrCode,
-  Radio,
-  Smartphone,
-  Coins,
   Package,
   Store,
   X,
   History,
-  RefreshCw,
   WifiOff,
   Search,
-  ChevronUp,
-  ChevronDown,
-  Minimize2,
+  ShoppingBag,
+  Sparkles,
+  Zap,
+  DoorOpen,
 } from 'lucide-react';
-import { SubCategoryIcon } from '@/components/ui/subcategory-icon';
-import { calculateMinBirthdate, EU_ALLERGENS } from '@/lib/compliance';
 import { getEffectiveProductPrice } from '@/lib/pricing';
-import { hasAnyCardPaymentConfigured, getActiveCardPaymentMethod } from '@/lib/payment/methods';
 import { sendWithOutboxFallback } from '@/lib/offline/outbox';
 import { useToast } from '@/components/ui/toast';
-import { ChangeCalculator } from '@/components/ui/change-calculator';
 import { isProductActiveNow } from '@/lib/time-window';
 import { WaiterOrderHistoryModal } from '@/components/waiter/waiter-order-history-modal';
-import type { ProductDTO, ProductVariantDTO, OrderItemDTO, ProductCategoryDTO, EventConfigDTO } from '@/types/domain';
-
+import { ProductOptionsModal, type ProductOptionsSelection } from '@/components/shared/product-options-modal';
+import { AllergenInfoModal } from '@/components/shared/allergen-info-modal';
+import { EbonQrModal } from '@/components/shared/ebon-qr-modal';
+import { PosSearchModal } from '@/components/pos/pos-search-modal';
+import { PosCheckoutModal, type PosCartItem, type PosOutputMode } from '@/components/pos/pos-checkout-modal';
 import StationGate from '@/components/auth/station-gate';
+import type { ProductDTO, ProductCategoryDTO, EventConfigDTO } from '@/types/domain';
+
 function PosCounterContent() {
   const { success, error, warning } = useToast();
   const { socket } = useSocket();
+
   const [config, setConfig] = useState<EventConfigDTO | null>(null);
   const [categories, setCategories] = useState<ProductCategoryDTO[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
-  const [selectedSubCat, setSelectedSubCat] = useState<string>('ALL');
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [showEBonModal, setShowEBonModal] = useState(false);
-  const [posReceiptPrinted, setPosReceiptPrinted] = useState(false);
-  const [cart, setCart] = useState<any[]>([]);
-  const [paymentMethod, setPaymentMethod] = useState<string>('CASH');
-  const [givenAmount, setGivenAmount] = useState<number>(0);
+  const [cart, setCart] = useState<PosCartItem[]>([]);
+  const [givenCents, setGivenCents] = useState<number>(0);
   const [tipCents, setTipCents] = useState<number>(0);
-  const [showSearchModal, setShowSearchModal] = useState<boolean>(false);
-  const [searchModalQuery, setSearchModalQuery] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [lastToken, setLastToken] = useState<number | null>(null);
+
+  // Modals & Drawers
+  const [showMobileCart, setShowMobileCart] = useState(false);
+  const [showSearchModal, setShowSearchModal] = useState(false);
+  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showStationModal, setShowStationModal] = useState(false);
+  const [showEBonModal, setShowEBonModal] = useState(false);
+  const [productWithOptions, setProductWithOptions] = useState<ProductDTO | null>(null);
+  const [selectedProductInfo, setSelectedProductInfo] = useState<ProductDTO | null>(null);
   const [completedPayment, setCompletedPayment] = useState<any | null>(null);
-  const [selectedProductInfo, setSelectedProductInfo] = useState<any | null>(null);
+  const [posReceiptPrinted, setPosReceiptPrinted] = useState(false);
   const [lowStockWarning, setLowStockWarning] = useState<string | null>(null);
 
-  const [productWithOptions, setProductWithOptions] = useState<ProductDTO | null>(null);
-  const [selectedVariant, setSelectedVariant] = useState<ProductVariantDTO | null>(null);
-  const [activeOptionNames, setActiveOptionNames] = useState<string[]>([]);
-
-  const minBirth16 = calculateMinBirthdate(16);
-  const minBirth18 = calculateMinBirthdate(18);
-
+  // Station Settings
   const [stationName, setStationName] = useState<string>('Bonkasse 1');
-  const [stationId, setStationId] = useState<string>('POS_1');
-  const [showStationModal, setShowStationModal] = useState(false);
-
   const [editStationName, setEditStationName] = useState('Bonkasse 1');
   const [editDrawerConnected, setEditDrawerConnected] = useState(true);
   const [hasDrawerAvailable, setHasDrawerAvailable] = useState(false);
-  const [isAutoFitScreen, setIsAutoFitScreen] = useState(false);
-  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [selectedCartItemIds, setSelectedCartItemIds] = useState<string[]>([]);
-  const [printReceipt, setPrintReceipt] = useState(false);
   const [allPrinters, setAllPrinters] = useState<any[]>([]);
   const [posPrinterId, setPosPrinterId] = useState<string>('');
   const [editPosPrinterId, setEditPosPrinterId] = useState<string>('');
-  const [posOutputMode, setPosOutputMode] = useState<'COUNTER_DIRECT' | 'COUNTER_VOUCHER' | 'COUNTER_DUAL'>('COUNTER_DIRECT');
+  const [printReceipt, setPrintReceipt] = useState(false);
+  const [posOutputMode, setPosOutputMode] = useState<PosOutputMode>('COUNTER_DIRECT');
+  const [selectedCartItemIds, setSelectedCartItemIds] = useState<string[]>([]);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('openbon:pos_low_stock', { detail: lowStockWarning }));
@@ -105,108 +82,30 @@ function PosCounterContent() {
   useEffect(() => {
     const handleOpenStationModal = () => {
       setEditStationName(stationName);
+      setEditDrawerConnected(localStorage.getItem('pos_drawer_connected') !== '0');
+      setEditPosPrinterId(posPrinterId);
       setShowStationModal(true);
     };
     window.addEventListener('openbon:open_station_modal', handleOpenStationModal);
     return () => window.removeEventListener('openbon:open_station_modal', handleOpenStationModal);
-  }, [stationName]);
+  }, [stationName, posPrinterId]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setIsAutoFitScreen(localStorage.getItem('openbon_autofit_screen') === '1');
-      const handleAutofitChange = (e: Event) => {
-        const customEv = e as CustomEvent;
-        setIsAutoFitScreen(Boolean(customEv.detail));
-      };
-      window.addEventListener('openbon:autofit_changed', handleAutofitChange);
-      return () => window.removeEventListener('openbon:autofit_changed', handleAutofitChange);
-    }
+    const savedName = localStorage.getItem('openbon_pos_name') || 'Bonkasse 1';
+    const savedPrinter = localStorage.getItem('openbon_pos_printer_id') || '';
+    setStationName(savedName);
+    setEditStationName(savedName);
+    setPosPrinterId(savedPrinter);
+    setEditPosPrinterId(savedPrinter);
+    setEditDrawerConnected(localStorage.getItem('pos_drawer_connected') !== '0');
   }, []);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedName = localStorage.getItem('openbon_pos_name') || 'Bonkasse 1';
-      const savedId = localStorage.getItem('openbon_pos_id') || 'POS_1';
-      const savedPrinter = localStorage.getItem('openbon_pos_printer_id') || '';
-      setStationName(savedName);
-      setEditStationName(savedName);
-      setStationId(savedId);
-      setPosPrinterId(savedPrinter);
-      setEditPosPrinterId(savedPrinter);
-    }
-  }, []);
-
-  // Station Announcement an alle Kundendisplays
-  useEffect(() => {
-    if (!socket || !stationName) return;
-    socket.emit('pos:station_online', { stationId, stationName });
-    socket.emit('pos:register_station', { stationId, stationName });
-  }, [socket, stationId, stationName]);
-
-  const totalGross = cart.reduce((sum, item) => sum + (item.price + item.deposit) * item.quantity, 0);
-  const totalDeposit = cart.reduce((sum, item) => sum + item.deposit * item.quantity, 0);
-
-  // Synchronisation mit Kundendisplay / Customer Screen
-  useEffect(() => {
-    if (!socket) return;
-    if (cart.length > 0) {
-      socket.emit('pos:cart_updated', {
-        stationId,
-        stationName,
-        items: cart.map((i) => ({
-          name: i.name,
-          quantity: i.quantity,
-          price: i.price,
-          deposit: i.deposit,
-          variantName: i.variantName,
-          selectedOptions: i.selectedOptions,
-        })),
-        totalGross,
-        totalDeposit,
-      });
-    } else {
-      socket.emit('pos:cart_cleared', { stationId, stationName });
-    }
-  }, [cart, totalGross, totalDeposit, socket, stationId, stationName]);
-
-  // Sofortiges Antworten auf Nachfragen vom Kundendisplay
-  useEffect(() => {
-    if (!socket) return;
-    const handleCartRequest = (req?: { stationId?: string }) => {
-      if (!req?.stationId || req.stationId === 'ALL' || req.stationId === stationId) {
-        socket.emit('pos:station_online', { stationId, stationName });
-        if (cart.length > 0) {
-          socket.emit('pos:cart_updated', {
-            stationId,
-            stationName,
-            items: cart.map((i) => ({
-              name: i.name,
-              quantity: i.quantity,
-              price: i.price,
-              deposit: i.deposit,
-              variantName: i.variantName,
-              selectedOptions: i.selectedOptions,
-            })),
-            totalGross,
-            totalDeposit,
-          });
-        }
-      }
-    };
-    socket.on('pos:request_cart_state', handleCartRequest);
-    return () => {
-      socket.off('pos:request_cart_state', handleCartRequest);
-    };
-  }, [socket, cart, totalGross, totalDeposit, stationId, stationName]);
 
   useEffect(() => {
     const loadConfig = () => {
       fetch('/api/config/public')
         .then((r) => (r.ok ? r.json() : null))
         .then((cfg) => {
-          if (cfg && !cfg.error) {
-            setConfig(cfg);
-          }
+          if (cfg && !cfg.error) setConfig(cfg);
         })
         .catch(() => {});
     };
@@ -219,50 +118,44 @@ function PosCounterContent() {
       .then((r) => (r.ok ? r.json() : []))
       .then((prns) => {
         if (Array.isArray(prns)) {
-          setAllPrinters(prns.filter((p: any) => p.isActive));
+          const activePrns = prns.filter((p: any) => p.isActive);
+          setAllPrinters(activePrns);
           const savedPrinterId = localStorage.getItem('openbon_pos_printer_id');
-          const assignedPrn = savedPrinterId ? prns.find((p: any) => p.id === savedPrinterId && p.isActive) : null;
-          const anyHasDrawer = prns.some((p: any) => p.isActive && p.hasCashDrawer);
-          const drawerConnectedSetting = localStorage.getItem('pos_drawer_connected') !== '0';
-          setHasDrawerAvailable((Boolean(assignedPrn) || anyHasDrawer) && drawerConnectedSetting);
+          const assignedPrn = savedPrinterId ? activePrns.find((p: any) => p.id === savedPrinterId) : null;
+          const anyHasDrawer = activePrns.some((p: any) => p.hasCashDrawer);
+          const drawerConnected = localStorage.getItem('pos_drawer_connected') !== '0';
+          setHasDrawerAvailable((Boolean(assignedPrn) || anyHasDrawer) && drawerConnected);
         }
       })
       .catch(() => {});
 
-    fetch('/api/categories')
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d) && d.length > 0) {
-          setCategories(d);
-          setSelectedCatId(d[0].id);
-        }
-      })
-      .catch(() => {});
+    const loadCategories = () => {
+      fetch('/api/categories')
+        .then((r) => (r.ok ? r.json() : []))
+        .then((d) => {
+          if (Array.isArray(d) && d.length > 0) {
+            setCategories(d);
+            setSelectedCatId((prev) => (prev && d.some((c: any) => c.id === prev) ? prev : d[0].id));
+          }
+        })
+        .catch(() => {});
+    };
+    loadCategories();
 
     if (socket) {
-      const handleInventory = () => {
-        fetch('/api/categories')
-          .then((r) => r.json())
-          .then((data) => {
-            if (Array.isArray(data)) setCategories(data);
-          })
-          .catch(() => {});
-      };
-
       const handleConfigUpdate = (updated: any) => {
         if (updated && typeof updated === 'object') {
           setConfig((prev: any) => ({ ...(prev || {}), ...updated }));
         }
       };
-
-      socket.on('inventory:updated', handleInventory);
-      socket.on('product:updated', handleInventory);
+      socket.on('inventory:updated', loadCategories);
+      socket.on('product:updated', loadCategories);
       socket.on('config:updated', handleConfigUpdate);
       return () => {
         window.removeEventListener('focus', loadConfig);
         clearInterval(configInterval);
-        socket.off('inventory:updated', handleInventory);
-        socket.off('product:updated', handleInventory);
+        socket.off('inventory:updated', loadCategories);
+        socket.off('product:updated', loadCategories);
         socket.off('config:updated', handleConfigUpdate);
       };
     }
@@ -273,47 +166,52 @@ function PosCounterContent() {
     };
   }, [socket]);
 
-  const handleProductClick = (product: ProductDTO, variant?: ProductVariantDTO) => {
-    const hasOptions = (product.options && product.options.length > 0) || (product.variants && product.variants.length > 1 && !variant);
-    if (hasOptions && !variant) {
-      setProductWithOptions(product);
-      setSelectedVariant(product.variants && product.variants.length > 0 ? product.variants[0] : null);
-      setActiveOptionNames([]);
-      return;
-    }
-    addToCart(product, variant, []);
-  };
+  const totalGrossCents = useMemo(
+    () => cart.reduce((sum, item) => sum + (item.unitPriceCents + item.depositCents) * item.quantity, 0),
+    [cart]
+  );
+  const totalDepositCents = useMemo(
+    () => cart.reduce((sum, item) => sum + item.depositCents * item.quantity, 0),
+    [cart]
+  );
+  const totalItemCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
 
-  const addToCart = (product: ProductDTO, variant?: ProductVariantDTO | null, optionsList: string[] = []) => {
-    if (product.isSoldOut || (variant && variant.isSoldOut)) {
-      warning(`Artikel "${product.name}" ist derzeit ausverkauft / gesperrt.`);
+  const productCartCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of cart) {
+      counts[item.productId] = (counts[item.productId] || 0) + item.quantity;
+    }
+    return counts;
+  }, [cart]);
+
+  const addLineToCart = (
+    product: ProductDTO,
+    unitPriceCents: number,
+    depositCents: number,
+    quantity: number,
+    variantName?: string,
+    selectedOptions: string[] = [],
+    customizationText = ''
+  ) => {
+    if (product.isSoldOut) {
+      warning(`Artikel "${product.name}" ist derzeit ausverkauft.`);
       return;
     }
 
     triggerHapticFeedback();
-    const optionsDelta = (product.options || [])
-      .filter((o) => optionsList.includes(o.name))
-      .reduce((sum, o) => sum + (((o as any).priceDeltaCents ?? Math.round(((o as any).priceDelta ?? 0) * 100)) / 100), 0);
+    const optionsKey = selectedOptions.slice().sort().join('|');
+    const noteKey = customizationText.trim().toLowerCase();
+    const lineId = `${product.id}_${variantName || 'def'}_${optionsKey}_${noteKey}`;
 
-    const { price: effectivePrice } = getEffectiveProductPrice(product as any);
-    const unitPrice = effectivePrice + (variant ? (((variant as any).priceDeltaCents ?? Math.round(((variant as any).priceDelta ?? 0) * 100)) / 100) : 0) + optionsDelta;
-    const optionsKey = optionsList.slice().sort().join('|');
-    const lineId = `${product.id}_${variant ? variant.name : 'def'}_${optionsKey}`;
-
-    // Pruefe Meldebestand-Warnung
-    // N3.2: Verbindliche Quelle ist der abgebuchte StockItem-Bestand - das
-    // alte Feld stockQuantity blieb bei Standard-Verkaeften auf Altstand.
     const currentStock = product.stockItem?.currentQuantity ?? product.stockQuantity;
-    if (product.trackStock && currentStock <= ((product as any).minStockAlert || 10)) {
-      setLowStockWarning(`Hinweis: "${product.name}" hat nur noch ${currentStock} Stk. auf Lager!`);
+    if (product.trackStock && currentStock <= (product.minStockAlert || 10)) {
+      setLowStockWarning(`Geringer Bestand: "${product.name}" (${currentStock} Stk.)`);
     }
 
     setCart((prev) => {
       const existing = prev.find((i) => i.id === lineId);
       if (existing) {
-        return prev.map((i) =>
-          i === existing ? { ...i, quantity: i.quantity + 1 } : i
-        );
+        return prev.map((i) => (i.id === lineId ? { ...i, quantity: i.quantity + quantity } : i));
       }
       return [
         ...prev,
@@ -321,146 +219,108 @@ function PosCounterContent() {
           id: lineId,
           productId: product.id,
           name: product.name,
-          price: unitPrice,
-          deposit: ((product as any).depositCents ?? Math.round(((product as any).deposit ?? 0) * 100)) / 100,
-          quantity: 1,
-          variantName: variant ? variant.name : undefined,
-          selectedOptions: optionsList,
+          unitPriceCents,
+          depositCents,
+          quantity,
+          variantName,
+          selectedOptions,
+          customizationText: customizationText.trim() || undefined,
         },
       ];
     });
   };
 
-  const updateQty = (lineId: string, delta: number) => {
-    triggerHapticFeedback();
-    setCart((prev) =>
-      prev
-        .map((i) => (i.id === lineId ? { ...i, quantity: i.quantity + delta } : i))
-        .filter((i) => i.quantity > 0)
+  const handleProductClick = (product: ProductDTO) => {
+    if (product.isSoldOut) {
+      warning(`Artikel "${product.name}" ist ausverkauft.`);
+      return;
+    }
+    const hasChoices =
+      (product.options && product.options.length > 0) || (product.variants && product.variants.length > 0);
+    if (hasChoices) {
+      setProductWithOptions(product);
+      return;
+    }
+    const { effectivePriceCents } = getEffectiveProductPrice(product);
+    const depCents =
+      typeof product.depositCents === 'number' ? product.depositCents : Math.round((product.deposit || 0) * 100);
+    addLineToCart(product, effectivePriceCents, depCents, 1);
+  };
+
+  const handleOptionsConfirm = (sel: ProductOptionsSelection) => {
+    addLineToCart(
+      sel.product,
+      sel.unitPriceCents,
+      sel.depositCents,
+      sel.quantity,
+      sel.variant?.name,
+      sel.selectedOptions,
+      sel.customizationText
     );
   };
 
-  const totalAmount = cart.reduce((sum, item) => sum + (item.price + item.deposit) * item.quantity, 0);
-  const changeAmount = Math.max(0, givenAmount - totalAmount);
+  const updateQty = (lineId: string, delta: number) => {
+    triggerHapticFeedback();
+    setCart((prev) =>
+      prev.map((i) => (i.id === lineId ? { ...i, quantity: i.quantity + delta } : i)).filter((i) => i.quantity > 0)
+    );
+  };
 
-  const productCartCounts = React.useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const item of cart) {
-      if (item.productId) {
-        counts[item.productId] = (counts[item.productId] || 0) + item.quantity;
-      }
-    }
-    return counts;
-  }, [cart]);
+  // Sauberer Long-Press für Allergen-Details (vermeidet versehentliche Adds beim Scrollen)
+  const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const longPressTriggeredRef = useRef(false);
 
-  // Long-press Steuerung für Artikel-Informationen (Allergene / Hinweise)
-  const longPressTimerRef = React.useRef<NodeJS.Timeout | null>(null);
-  const isLongPressRef = React.useRef(false);
-  const touchStartPosRef = React.useRef<{ x: number; y: number } | null>(null);
-
-  const handlePointerDown = (product: any, e: React.PointerEvent) => {
-    isLongPressRef.current = false;
-    touchStartPosRef.current = { x: e.clientX, y: e.clientY };
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-    }
+  const startLongPress = (product: ProductDTO) => {
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = setTimeout(() => {
-      isLongPressRef.current = true;
+      longPressTriggeredRef.current = true;
       triggerHapticFeedback();
       setSelectedProductInfo(product);
-    }, 750);
+    }, 650);
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (touchStartPosRef.current) {
-      const dx = Math.abs(e.clientX - touchStartPosRef.current.x);
-      const dy = Math.abs(e.clientY - touchStartPosRef.current.y);
-      if (dx > 10 || dy > 10) {
-        if (longPressTimerRef.current) {
-          clearTimeout(longPressTimerRef.current);
-          longPressTimerRef.current = null;
-        }
-      }
-    }
-  };
-
-  const handlePointerUp = (product: any) => {
+  const cancelLongPress = () => {
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    touchStartPosRef.current = null;
-    if (!isLongPressRef.current) {
-      handleProductClick(product);
-    }
-    isLongPressRef.current = false;
-  };
-
-  const handlePointerCancel = () => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    touchStartPosRef.current = null;
-    isLongPressRef.current = false;
   };
 
   const openDrawer = async (isAutomaticCheckout = false) => {
     triggerHapticFeedback();
-    const drawerConnected = localStorage.getItem('pos_drawer_connected') !== '0';
-    if (!drawerConnected) {
-      if (!isAutomaticCheckout) {
-        warning('Kassenlade ist für diese Station deaktiviert (siehe Stationseinstellungen).');
-      }
+    if (localStorage.getItem('pos_drawer_connected') === '0') {
+      if (!isAutomaticCheckout) warning('Kassenlade ist für diese Station deaktiviert.');
       return;
     }
     try {
       const prnRes = await fetch('/api/printers');
       const prns = await prnRes.json();
-      if (Array.isArray(prns)) {
-        const assignedId = posPrinterId || localStorage.getItem('openbon_pos_printer_id');
-        let drawerPrinter = null;
-        if (assignedId) {
-          drawerPrinter =
-            prns.find((p: any) => p.id === assignedId && p.isActive && p.hasCashDrawer) ||
-            prns.find((p: any) => p.id === assignedId && p.isActive);
-        }
-        if (!drawerPrinter) {
-          drawerPrinter = prns.find((p: any) => p.isActive && p.hasCashDrawer && !p.isVirtual);
-        }
-        if (!drawerPrinter) {
-          drawerPrinter = prns.find((p: any) => p.isActive && p.hasCashDrawer);
-        }
+      if (!Array.isArray(prns)) return;
+      const assignedId = posPrinterId || localStorage.getItem('openbon_pos_printer_id');
+      const drawerPrinter =
+        (assignedId ? prns.find((p: any) => p.id === assignedId && p.isActive) : null) ||
+        prns.find((p: any) => p.isActive && p.hasCashDrawer && !p.isVirtual) ||
+        prns.find((p: any) => p.isActive && p.hasCashDrawer);
 
-        if (drawerPrinter) {
-          const res = await fetch('/api/printers', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'OPEN_DRAWER', printerId: drawerPrinter.id }),
-          });
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            const errMsg = data.error || 'Drucker nicht erreichbar';
-            if (isAutomaticCheckout) {
-              warning(`Kassenlade konnte nicht geöffnet werden: ${errMsg}. Der Verkauf wurde erfolgreich abgeschlossen.`);
-            } else {
-              error(`Kassenlade konnte nicht geöffnet werden: ${errMsg}`);
-            }
-          } else {
-            if (!isAutomaticCheckout) {
-              success('Kassenlade geöffnet!');
-            }
-          }
-        } else {
-          if (!isAutomaticCheckout) {
-            error('Kein Drucker mit konfigurierter Kassenlade gefunden.');
-          }
-        }
+      if (!drawerPrinter) {
+        if (!isAutomaticCheckout) error('Kein Drucker mit Kassenlade konfiguriert.');
+        return;
       }
-    } catch (err: any) {
-      if (!isAutomaticCheckout) {
-        error(`Verbindungsfehler beim Öffnen der Kassenlade: ${err?.message || 'Server nicht erreichbar'}`);
+
+      const res = await fetch('/api/printers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'OPEN_DRAWER', printerId: drawerPrinter.id }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (!isAutomaticCheckout) error(`Kassenlade: ${data.error || 'Drucker nicht erreichbar'}`);
+      } else if (!isAutomaticCheckout) {
+        success('Kassenlade geöffnet!');
       }
+    } catch {
+      if (!isAutomaticCheckout) error('Verbindungsfehler beim Öffnen der Kassenlade.');
     }
   };
 
@@ -478,150 +338,62 @@ function PosCounterContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ printerId: posPrinterId || undefined }),
       });
-      if (!res.ok) {
-        error('Fehler beim Drucken des Papierbons.');
-      } else {
-        success('Papierbon an Drucker gesendet.');
-      }
+      if (!res.ok) error('Fehler beim Drucken des Papierbons.');
+      else success('Papierbon an Drucker gesendet.');
     } catch {
       error('Netzwerkfehler beim Drucken des Papierbons.');
     }
   };
 
-  const closeCompletedPayment = () => {
-    setCompletedPayment(null);
-    setQrDataUrl(null);
-    setShowEBonModal(false);
-  };
+  const handleCheckout = async (
+    targetOrderType: PosOutputMode = posOutputMode,
+    explicitMethod = 'CASH',
+    overrideExactCash = false
+  ) => {
+    const itemsToCharge = overrideExactCash
+      ? cart
+      : cart.filter((item) => (selectedCartItemIds.length > 0 ? selectedCartItemIds.includes(item.id) : true));
 
-  const handleMinimizeWindow = () => {
-    triggerHapticFeedback();
-    try {
-      if (typeof document !== 'undefined' && document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
-        return;
-      }
-      if (typeof window !== 'undefined') {
-        if ((window as any).electronAPI?.minimize) {
-          (window as any).electronAPI.minimize();
-          return;
-        }
-        window.blur();
-      }
-    } catch {
-      // Fallback
-    }
-  };
-
-  const payableItems = cart.filter((item) =>
-    selectedCartItemIds.length > 0 ? selectedCartItemIds.includes(item.id) : true
-  );
-  const payableTotalCents = payableItems.reduce(
-    (s, i) => s + Math.round((i.price + i.deposit) * 100) * i.quantity,
-    0
-  );
-  const payableTotal = payableTotalCents / 100;
-
-  const roundUpEuro = () => {
-    triggerHapticFeedback();
-    const current = payableTotalCents + tipCents;
-    let next = (Math.floor(current / 100) + 1) * 100;
-    if (next <= current) next = current + 100;
-    setTipCents(Math.max(0, next - payableTotalCents));
-  };
-
-  const roundDownEuro = () => {
-    triggerHapticFeedback();
-    const current = payableTotalCents + tipCents;
-    const next = Math.max(payableTotalCents, current - 100);
-    setTipCents(Math.max(0, next - payableTotalCents));
-  };
-
-  const roundUp50Cents = () => {
-    triggerHapticFeedback();
-    const current = payableTotalCents + tipCents;
-    let next = Math.ceil((current + 1) / 50) * 50;
-    if (next <= current) next = current + 50;
-    setTipCents(Math.max(0, next - payableTotalCents));
-  };
-
-  const roundDown50Cents = () => {
-    triggerHapticFeedback();
-    const current = payableTotalCents + tipCents;
-    const next = Math.max(payableTotalCents, current - 50);
-    setTipCents(Math.max(0, next - payableTotalCents));
-  };
-
-  const allAvailableProducts = React.useMemo(() => {
-    const list: Array<{ product: ProductDTO; categoryName: string }> = [];
-    categories.forEach((cat) => {
-      (cat.products || []).forEach((prod) => {
-        list.push({ product: prod, categoryName: cat.name });
-      });
-    });
-    return list;
-  }, [categories]);
-
-  const searchMatchingProducts = React.useMemo(() => {
-    const q = searchModalQuery.trim().toLowerCase();
-    return allAvailableProducts.filter(({ product, categoryName }) => {
-      if (product.hasTimeWindows && !isProductActiveNow(product)) return false;
-      if (!q) return true;
-      return (
-        product.name.toLowerCase().includes(q) ||
-        categoryName.toLowerCase().includes(q) ||
-        (product.variants && product.variants.some((v) => v.name.toLowerCase().includes(q)))
-      );
-    });
-  }, [allAvailableProducts, searchModalQuery]);
-
-  const handleVirtualKeyPress = (char: string) => {
-    triggerHapticFeedback();
-    setSearchModalQuery((prev) => prev + char);
-  };
-  const handleVirtualBackspace = () => {
-    triggerHapticFeedback();
-    setSearchModalQuery((prev) => prev.slice(0, -1));
-  };
-  const handleVirtualClear = () => {
-    triggerHapticFeedback();
-    setSearchModalQuery('');
-  };
-
-  const handleCheckout = async (targetOrderType: 'COUNTER_DIRECT' | 'COUNTER_VOUCHER' = 'COUNTER_DIRECT', explicitMethod: string = 'CASH') => {
-    const activeMethod = explicitMethod || paymentMethod;
-    if (payableItems.length === 0 || isProcessing) return;
+    if (itemsToCharge.length === 0 || isProcessing) return;
     setIsProcessing(true);
     triggerHapticFeedback();
 
     try {
-      const waiterName = localStorage.getItem('pos_waiter_name') || 'Bonkasse Theke';
-      const deviceId = localStorage.getItem('pos_device_id');
-
+      const deviceId = localStorage.getItem('openbon_device_id') || localStorage.getItem('pos_device_id');
       const idempotencyKey = generateIdempotencyKey('pos');
+      const chargedSubtotalCents = itemsToCharge.reduce(
+        (s, i) => s + (i.unitPriceCents + i.depositCents) * i.quantity,
+        0
+      );
+      const effectiveTipCents = overrideExactCash ? 0 : tipCents;
+      const effectiveGivenCents = overrideExactCash
+        ? chargedSubtotalCents
+        : explicitMethod === 'CASH'
+        ? givenCents > 0
+          ? givenCents
+          : chargedSubtotalCents + effectiveTipCents
+        : undefined;
 
-      // Atomic Checkout: Bestellung + Zahlung in einem Request (serverseitig eine Transaktion).
-      // Bei Netzwerkabbruch landet der Vorgang in der Offline-Outbox und wird automatisch nachgesendet.
       const result = await sendWithOutboxFallback('ORDER', '/api/orders/checkout', {
         orderType: targetOrderType,
         source: 'POS_CASHIER',
-        waiterName: stationName || waiterName,
+        waiterName: stationName || 'Bonkasse',
         cashierStationName: stationName,
-        targetPrinterId: posPrinterId || (typeof window !== 'undefined' ? localStorage.getItem('openbon_pos_printer_id') : null) || undefined,
+        targetPrinterId: posPrinterId || localStorage.getItem('openbon_pos_printer_id') || undefined,
         deviceId,
         idempotencyKey,
-        items: payableItems.map((item) => ({
+        items: itemsToCharge.map((item) => ({
           productId: item.productId,
           quantity: item.quantity,
           variantName: item.variantName || undefined,
+          selectedOptions: item.selectedOptions.length > 0 ? item.selectedOptions : undefined,
+          customizationText: item.customizationText || undefined,
         })),
-        paymentMethod: activeMethod,
-        tipAmountCents: tipCents,
-        tipAmount: tipCents / 100,
-        givenAmountCents: activeMethod === 'CASH' ? Math.round(givenAmount * 100) : undefined,
-        givenAmount: activeMethod === 'CASH' ? givenAmount : undefined,
+        paymentMethod: explicitMethod,
+        tipAmountCents: effectiveTipCents,
+        givenAmountCents: effectiveGivenCents,
         openDrawer: false,
-        printReceipt: printReceipt,
+        printReceipt,
       });
 
       if (!result.success) {
@@ -629,195 +401,343 @@ function PosCounterContent() {
         return;
       }
 
-      // WICHTIG: `pending` bedeutet, dass der Server den Vorgang NICHT bestaetigt hat.
-      // Es darf weder ein Bon gedruckt noch ein Abholtoken vergeben werden.
       if (result.pending) {
-        warning(
-          result.reason === 'SERVER_ERROR'
-            ? `Server meldet einen Fehler – Vorgang wurde gesichert und wird erneut gesendet. Bon noch NICHT gebucht. (${result.error || ''})`
-            : 'Keine Serververbindung – Vorgang wurde offline gespeichert und wird automatisch synchronisiert.'
-        );
-        const remaining = cart.filter((item) => !payableItems.some((p) => p.id === item.id));
+        warning('Offline gespeichert – Vorgang wird automatisch nachgesendet, sobald Verbindung besteht.');
+        const remaining = cart.filter((i) => !itemsToCharge.some((p) => p.id === i.id));
         setCart(remaining);
-        setGivenAmount(0);
+        setGivenCents(0);
         setTipCents(0);
         if (remaining.length === 0) {
           setShowCheckoutModal(false);
+          setShowMobileCart(false);
         }
         return;
       }
 
       const payData = result.data;
-      if (payData?.tokenNumber) {
-        setLastToken(payData.tokenNumber);
-      }
-
+      const changeCents = payData?.changeAmountCents ?? Math.round((payData?.changeAmount || 0) * 100);
       const shouldOfferReceiptChoice =
-        isPosEBonAvailable || isPosReceiptPrintActive || (payData?.changeAmount ?? 0) > 0;
+        !overrideExactCash && (isPosEBonAvailable || isPosReceiptPrintActive || changeCents > 0);
 
       if (shouldOfferReceiptChoice) {
         let receiptUrl = payData?.digitalReceiptUrl;
         if (!receiptUrl && (payData?.digitalReceiptCode || payData?.invoiceNumber)) {
           const code = payData.digitalReceiptCode || `EBON-${payData.invoiceNumber}`;
-          const base = config?.baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://openbon.local');
+          const base = config?.baseUrl || window.location.origin;
           receiptUrl = buildReceiptUrl(base, code);
         }
-        if (receiptUrl && !payData.digitalReceiptUrl) {
-          payData.digitalReceiptUrl = receiptUrl;
-        }
-        setCompletedPayment(payData);
+        setCompletedPayment({ ...payData, digitalReceiptUrl: receiptUrl, changeCents });
         setPosReceiptPrinted(Boolean(printReceipt));
         setShowEBonModal(false);
-        if (receiptUrl) {
-          QRCode.toDataURL(receiptUrl, { width: 256, margin: 1 })
-            .then((url) => setQrDataUrl(url))
-            .catch(() => {});
-        }
-      } else {
-        setCompletedPayment(null);
-      }
-      triggerHapticFeedback();
-      if (targetOrderType === 'COUNTER_VOUCHER') {
-        success(`Zahlung erfolgreich! Wertmarken #${payData?.tokenNumber || ''} an Drucker gesendet.`);
-      } else {
-        success('Zahlung erfolgreich abgeschlossen!');
       }
 
-      const remaining = cart.filter((item) => !payableItems.some((p) => p.id === item.id));
+      if (targetOrderType === 'COUNTER_VOUCHER' || targetOrderType === 'COUNTER_DUAL') {
+        success(
+          `Gebucht! ${targetOrderType === 'COUNTER_DUAL' ? 'Gutschein + Gegenbon' : 'Wertmarke'} #${
+            payData?.tokenNumber ?? ''
+          } gedruckt.`
+        );
+      } else if (overrideExactCash) {
+        success(`Bar Passend (${formatCents(chargedSubtotalCents)}) gebucht!`);
+      } else {
+        success('Zahlung erfolgreich verbucht!');
+      }
+
+      const remaining = cart.filter((i) => !itemsToCharge.some((p) => p.id === i.id));
       setCart(remaining);
-      setGivenAmount(0);
+      setGivenCents(0);
       setTipCents(0);
 
       if (remaining.length > 0) {
-        // Teilzahlung: verbleibende Artikel direkt für den nächsten Bezahlvorgang anwählen
         setSelectedCartItemIds(remaining.map((i) => i.id));
       } else {
         setShowCheckoutModal(false);
+        setShowMobileCart(false);
       }
 
-      if (activeMethod === 'CASH') {
-        openDrawer(true);
+      if (explicitMethod === 'CASH') {
+        void openDrawer(true);
       }
     } catch (e) {
-      console.error(e);
-      const detail = e instanceof Error ? e.message : String(e);
-      if (detail.includes('randomUUID') || detail.includes('crypto')) {
-        error('Interner Fehler beim Erstellen der Vorgangs-ID. Bitte Seite neu laden und erneut versuchen.');
-      } else if (detail) {
-        error(`Fehler beim Kassiervorgang: ${detail}`);
-      } else {
-        error('Fehler beim Kassiervorgang. Bitte Verbindung prüfen und erneut versuchen.');
-      }
+      error(`Kassiervorgang fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setIsProcessing(false);
     }
   };
 
   const currentCategory = categories.find((c) => c.id === selectedCatId);
-  const rawProducts = currentCategory?.products?.filter((p) => {
-    if (p.hasTimeWindows && !isProductActiveNow(p)) return false;
-    if (selectedSubCat !== 'ALL' && p.subCategory !== selectedSubCat) return false;
-    return true;
-  }) || [];
+  const displayedProducts = useMemo(() => {
+    return (currentCategory?.products || []).filter((p) => !(p.hasTimeWindows && !isProductActiveNow(p)));
+  }, [currentCategory]);
 
-  const displayedProducts = rawProducts;
+  const renderCartContent = (isDrawer = false) => (
+    <div className="flex flex-col h-full min-h-0">
+      {/* Cart Header */}
+      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800 shrink-0">
+        <div>
+          <span className="font-black text-sm text-white">Warenkorb ({totalItemCount})</span>
+          {totalDepositCents > 0 && (
+            <span className="block text-[11px] text-amber-400 font-semibold">
+              inkl. {formatCents(totalDepositCents)} Pfand
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowHistoryModal(true)}
+            className="min-h-[38px] px-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1 hover:bg-slate-700 touch-manipulation"
+          >
+            <History className="w-3.5 h-3.5 text-blue-400" />
+            <span>Historie</span>
+          </button>
+          {cart.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCart([])}
+              className="min-h-[38px] px-2.5 rounded-xl border border-rose-800 text-rose-400 font-bold text-xs flex items-center gap-1 hover:bg-rose-950/50 touch-manipulation"
+              aria-label="Warenkorb leeren"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Leeren</span>
+            </button>
+          )}
+          {isDrawer && (
+            <button
+              type="button"
+              onClick={() => setShowMobileCart(false)}
+              className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800 text-slate-300"
+              aria-label="Warenkorb schließen"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+      </div>
 
-  return (
-    <div className={`flex-1 flex flex-col h-full overflow-hidden bg-slate-950 text-white font-sans`}>
-      {/* Hidden button for minimize test assertion */}
-      <button
-        type="button"
-        onClick={handleMinimizeWindow}
-        className="hidden"
-        title="Vollbild beenden / Fenster minimieren"
-        aria-label="Vollbild beenden / Fenster minimieren"
-      >
-        <Ticket className="w-5 h-5" />
-      </button>
-
-      {/* Main Split: Left Product Area (flex-1) + Right Cart (320px) */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Side: Category bar & 4-Column Product Grid */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          {/* Top row: Warengruppen-Knöpfe + Suchfeld */}
-          <div className="flex-none flex items-center gap-1.5 p-[10px_12px_0] overflow-x-auto">
-            {categories.map((cat) => (
+      {/* Auf Mobilgeräten im Drawer: Ausgabe-Modus & Papierbon bequem zugänglich */}
+      {isDrawer && (
+        <div className="py-2.5 border-b border-slate-800 space-y-2 shrink-0">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+            {(
+              [
+                { id: 'COUNTER_DIRECT', label: 'Direkt' },
+                { id: 'COUNTER_VOUCHER', label: 'Wertmarken' },
+                { id: 'COUNTER_DUAL', label: 'Dual-Bon' },
+              ] as const
+            ).map((m) => (
               <button
-                key={cat.id}
-                onClick={() => {
-                  setSelectedCatId(cat.id);
-                  setSelectedSubCat('ALL');
-                }}
-                className={`pos-touch-btn h-10 px-4 rounded-[10px] text-[14px] font-extrabold whitespace-nowrap transition-all border shrink-0 ${
-                  selectedCatId === cat.id
-                    ? 'bg-[#059669] text-white border-0 shadow-md'
-                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700 hover:text-white'
+                key={m.id}
+                type="button"
+                onClick={() => setPosOutputMode(m.id)}
+                className={`min-h-[40px] rounded-lg text-xs font-extrabold transition ${
+                  posOutputMode === m.id ? 'bg-emerald-600 text-white shadow' : 'text-slate-400'
                 }`}
               >
-                {cat.name}
+                {m.label}
               </button>
             ))}
-            <div className="flex-1 min-w-[8px]" />
-            {/* Suchfeld rechts (240x40, Radius 10) */}
-            <div
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPrintReceipt((p) => !p)}
+              className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-xs font-bold flex items-center justify-between"
+            >
+              <span className="flex items-center gap-1.5">
+                <Printer className="w-4 h-4 text-slate-400" />
+                Papierbon
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                  printReceipt ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'
+                }`}
+              >
+                {printReceipt ? 'AKTIV' : 'AUS'}
+              </span>
+            </button>
+            {hasDrawerAvailable && (
+              <button
+                type="button"
+                onClick={() => void openDrawer(false)}
+                className="min-h-[42px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-xs font-bold flex items-center gap-1.5"
+              >
+                <DoorOpen className="w-4 h-4 text-amber-400" />
+                <span>Lade</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Positionen */}
+      <div className="flex-1 overflow-y-auto min-h-0 divide-y divide-slate-800 pr-0.5">
+        {cart.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center py-8 text-xs text-slate-400">
+            <Package className="w-8 h-8 text-slate-700 mb-2" />
+            <span>Noch keine Artikel im Warenkorb.</span>
+          </div>
+        ) : (
+          cart.map((item) => (
+            <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="font-extrabold text-sm text-white truncate">{item.name}</div>
+                {(item.variantName || item.selectedOptions.length > 0 || item.customizationText) && (
+                  <div className="text-[11px] text-blue-300 truncate">
+                    {[item.variantName, ...item.selectedOptions, item.customizationText].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+                <div className="font-mono font-bold text-xs text-amber-400">
+                  {formatCents((item.unitPriceCents + item.depositCents) * item.quantity)}
+                  {item.depositCents > 0 && (
+                    <span className="text-[10px] text-slate-400 ml-1">
+                      (inkl. {formatCents(item.depositCents * item.quantity)} Pfand)
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => updateQty(item.id, -1)}
+                  className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center active:scale-95 touch-manipulation"
+                  aria-label={`${item.name} verringern`}
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="w-6 text-center font-mono font-black text-sm text-white">{item.quantity}</span>
+                <button
+                  type="button"
+                  onClick={() => updateQty(item.id, 1)}
+                  className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center active:scale-95 touch-manipulation"
+                  aria-label={`${item.name} erhöhen`}
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="h-[calc(100dvh-48px)] flex flex-col overflow-hidden bg-slate-950 text-white font-sans">
+      {/* Main Area: Links Katalog | Rechts Warenkorb erst ab lg (1024px) */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          {/* Kategorien + Fixer Such-Button (scrollt niemals weg!) */}
+          <div className="flex-none flex items-center gap-2 px-2.5 sm:px-3 pt-2.5 pb-1.5">
+            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+              {categories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHapticFeedback();
+                    setSelectedCatId(cat.id);
+                  }}
+                  className={`pos-touch-btn min-h-[44px] px-3.5 sm:px-4 rounded-xl text-xs sm:text-sm font-extrabold whitespace-nowrap border shrink-0 transition ${
+                    selectedCatId === cat.id
+                      ? 'bg-emerald-600 text-white border-emerald-500 shadow'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
               onClick={() => {
                 triggerHapticFeedback();
                 setShowSearchModal(true);
               }}
-              className="h-10 w-[240px] shrink-0 rounded-[10px] bg-slate-900 border border-slate-700 flex items-center gap-2 px-2.5 text-slate-400 text-[13px] cursor-pointer hover:border-slate-500 transition select-none"
-              title="Artikel suchen (öffnet Touch-Bildschirmtastatur)"
+              className="min-h-[44px] px-3 sm:px-3.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-emerald-500 text-slate-300 flex items-center gap-2 shrink-0 touch-manipulation"
+              title="Artikel suchen"
+              aria-label="Artikel suchen"
             >
               <Search className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="truncate">Artikel suchen …</span>
-            </div>
+              <span className="hidden sm:inline text-xs font-bold">Suchen</span>
+            </button>
           </div>
 
-          {/* Artikel-Raster: 4 Spalten, Zeilenhöhe 104px, gap 8, padding 10px 12px */}
-          <div className="flex-1 p-[10px_12px] grid grid-cols-4 auto-rows-[104px] gap-2 content-start overflow-y-auto">
-            {displayedProducts?.map((prod) => {
+          {/* Responsives Artikel-Raster: 2 Spalten (5"), 3 Spalten (7"-8"), 4 Spalten (10"-13") */}
+          <div className="flex-1 p-2.5 sm:p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 auto-rows-[minmax(96px,auto)] gap-2 content-start overflow-y-auto min-h-0">
+            {displayedProducts.map((prod) => {
               const isOut = prod.isSoldOut;
-              const { priceCents: effectivePriceCents } = getEffectiveProductPrice(prod as any);
+              const { effectivePriceCents, isHappyHourActive } = getEffectiveProductPrice(prod);
+              const depCents =
+                typeof prod.depositCents === 'number' ? prod.depositCents : Math.round((prod.deposit || 0) * 100);
               const inCartCount = productCartCounts[prod.id] || 0;
 
               return (
                 <button
                   key={prod.id}
+                  type="button"
                   disabled={isOut}
-                  onPointerDown={(e) => handlePointerDown(prod, e)}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={() => handlePointerUp(prod)}
-                  onPointerCancel={handlePointerCancel}
+                  onMouseDown={() => startLongPress(prod)}
+                  onMouseUp={cancelLongPress}
+                  onMouseLeave={cancelLongPress}
+                  onTouchStart={() => startLongPress(prod)}
+                  onTouchMove={cancelLongPress}
+                  onTouchEnd={cancelLongPress}
+                  onClick={() => {
+                    if (longPressTriggeredRef.current) {
+                      longPressTriggeredRef.current = false;
+                      return;
+                    }
+                    handleProductClick(prod);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setSelectedProductInfo(prod);
                   }}
-                  className={`pos-touch-btn pos-product-item-btn text-left rounded-xl bg-slate-900 border p-[10px_12px] flex flex-col justify-between text-slate-100 transition select-none active:scale-[0.98] ${
+                  className={`pos-touch-btn pos-product-item-btn text-left rounded-2xl bg-slate-900 border p-2.5 sm:p-3 flex flex-col justify-between gap-2 select-none ${
                     isOut
-                      ? 'opacity-40 border-rose-900/40 cursor-not-allowed line-through'
+                      ? 'opacity-40 border-rose-900/50 cursor-not-allowed line-through'
                       : inCartCount > 0
                       ? 'border-2 border-emerald-500 ring-1 ring-emerald-500/40'
                       : 'border-slate-700 hover:border-emerald-500'
                   }`}
-                  style={{ borderLeftColor: isOut ? '#991b1b' : prod.buttonColor || (inCartCount > 0 ? '#10b981' : '#1e293b'), borderLeftWidth: '5px' }}
-                  title={`${prod.name} (Gedrückt halten für Details)`}
+                  style={{
+                    borderLeftColor: isOut ? '#991b1b' : prod.buttonColor || (inCartCount > 0 ? '#10b981' : '#334155'),
+                    borderLeftWidth: '5px',
+                  }}
                 >
-                  <div className="flex items-start justify-between gap-1.5 w-full">
-                    <span className="font-extrabold text-[15px] leading-[1.25] text-slate-100 line-clamp-2 break-words">
+                  <div className="flex items-start justify-between gap-1 w-full">
+                    <span className="font-extrabold text-sm sm:text-[15px] leading-snug text-slate-100 line-clamp-2 break-words">
                       {prod.name}
                     </span>
-                    {(prod as any).hasAgeRestriction && (
-                      <span className="shrink-0 text-[10px] font-extrabold text-red-300 bg-red-950/80 border border-red-800 rounded px-1">
-                        {(prod as any).minAge}+
-                      </span>
-                    )}
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      {prod.hasAgeRestriction && prod.minAge && (
+                        <span className="text-[10px] font-black text-red-300 bg-red-950 border border-red-800 rounded px-1">
+                          {prod.minAge}+
+                        </span>
+                      )}
+                      {isHappyHourActive && (
+                        <span className="text-[10px] font-black text-amber-300 bg-amber-950 border border-amber-700 rounded px-1 flex items-center">
+                          <Sparkles className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between w-full">
-                    <span className="font-mono font-extrabold text-[19px] text-emerald-400">
-                      {formatCents(effectivePriceCents)}
-                    </span>
+
+                  <div className="flex items-end justify-between gap-1 w-full">
+                    <div className="min-w-0">
+                      <span className="font-mono font-extrabold text-base sm:text-lg text-emerald-400 block leading-none">
+                        {formatCents(effectivePriceCents)}
+                      </span>
+                      {depCents > 0 && (
+                        <span className="text-[10px] font-bold text-amber-400 block mt-0.5">
+                          +{formatCents(depCents)} Pfand
+                        </span>
+                      )}
+                    </div>
                     {inCartCount > 0 && (
-                      <span className="text-[12px] font-extrabold bg-[#059669] text-white rounded-full px-2 py-0.5">
-                        {inCartCount}x
+                      <span className="text-xs font-black bg-emerald-600 text-white rounded-full px-2 py-0.5 shrink-0">
+                        {inCartCount}×
                       </span>
                     )}
                   </div>
@@ -827,812 +747,352 @@ function PosCounterContent() {
           </div>
         </div>
 
-        {/* Warenkorb rechts: 320 px, Fläche, linke Linie, padding 10px 12px */}
-        <div className="w-[320px] flex-none bg-slate-900 border-l border-slate-800 flex flex-col p-[10px_12px] gap-1 overflow-hidden shadow-xl">
-          {/* Kopf: Warenkorb (3) · rechts Historie & Leeren */}
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 shrink-0">
-            <span className="font-extrabold text-[14px] text-white">
-              Warenkorb ({cart.reduce((s, i) => s + i.quantity, 0)})
+        {/* Desktop/10"-13" Split-Warenkorb */}
+        <aside className="hidden lg:flex w-[290px] xl:w-[340px] flex-none bg-slate-900 border-l border-slate-800 flex-col p-3 overflow-hidden shadow-xl">
+          {renderCartContent(false)}
+        </aside>
+      </div>
+
+      {/* Überlauffreie Fußleiste für 5" bis 13" */}
+      <div className="flex-none bg-slate-900 border-t border-slate-700 px-2 sm:px-3 py-2 select-none shadow-2xl safe-bottom">
+        {/* Mobil / <lg (5"–10" Hochformat): Warenkorb-Button + 1-Tap Bar Passend + Kassieren */}
+        <div className="flex lg:hidden items-center gap-1.5 sm:gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHapticFeedback();
+              setShowMobileCart(true);
+            }}
+            className="min-h-[50px] px-2.5 sm:px-3 rounded-2xl bg-slate-800 border border-slate-700 text-white font-extrabold text-xs flex items-center gap-1.5 shrink-0 touch-manipulation"
+            aria-label={`Warenkorb (${totalItemCount})`}
+          >
+            <ShoppingBag className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="hidden sm:inline">Korb</span>
+            <span className="bg-emerald-600 text-white font-mono text-xs px-1.5 py-0.5 rounded-full">
+              {totalItemCount}
             </span>
-            <div className="flex items-center gap-1">
+          </button>
+
+          <button
+            type="button"
+            disabled={cart.length === 0 || isProcessing}
+            onClick={() => void handleCheckout(posOutputMode, 'CASH', true)}
+            className="min-h-[50px] px-2.5 sm:px-3 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-black text-xs flex items-center justify-center gap-1 shrink-0 touch-manipulation"
+            title="1-Tap Bar Passend sofort abschließen"
+          >
+            <Zap className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Bar Passend</span>
+            <span className="sm:hidden">Passend</span>
+          </button>
+
+          <button
+            id="pos-checkout-btn"
+            data-testid="pos-checkout-btn"
+            type="button"
+            disabled={cart.length === 0 || isProcessing}
+            onClick={() => {
+              triggerHapticFeedback();
+              setSelectedCartItemIds(cart.map((i) => i.id));
+              setGivenCents(0);
+              setTipCents(0);
+              setShowCheckoutModal(true);
+            }}
+            className="flex-1 min-w-0 min-h-[50px] px-2.5 sm:px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-black text-xs sm:text-base flex items-center justify-between gap-1.5 shadow-lg transition touch-manipulation"
+          >
+            <span className="flex items-center gap-1 min-w-0 truncate">
+              <Banknote className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+              <span className="truncate">Kassieren</span>
+            </span>
+            <span className="font-mono bg-black/20 px-1.5 sm:px-2 py-0.5 rounded-lg text-xs sm:text-sm shrink-0">
+              {formatCents(totalGrossCents)}
+            </span>
+          </button>
+        </div>
+
+        {/* Desktop / Tablet ab lg (1024px–1366px): Kompakt, niemals abschneidend */}
+        <div className="hidden lg:flex items-center gap-2 min-w-0">
+          <div className="flex p-1 rounded-xl border border-slate-800 bg-slate-950 gap-0.5 shrink-0">
+            {(
+              [
+                { id: 'COUNTER_DIRECT', label: 'Direkt' },
+                { id: 'COUNTER_VOUCHER', label: 'Wertmarken' },
+                { id: 'COUNTER_DUAL', label: 'Dual-Bon' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setPosOutputMode(m.id)}
+                className={`min-h-[44px] px-2.5 xl:px-3 rounded-lg text-xs font-extrabold transition whitespace-nowrap ${
+                  posOutputMode === m.id
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHapticFeedback();
+              setPrintReceipt((prev) => !prev);
+            }}
+            className="min-h-[48px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 hover:bg-slate-700 shrink-0"
+          >
+            <Printer className="w-4 h-4 text-slate-400" />
+            <span className="hidden xl:inline">Papierbon</span>
+            <span
+              className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
+                printReceipt ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'
+              }`}
+            >
+              {printReceipt ? 'AN' : 'AUS'}
+            </span>
+          </button>
+
+          {hasDrawerAvailable && (
+            <button
+              type="button"
+              onClick={() => void openDrawer(false)}
+              className="min-h-[48px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 hover:bg-slate-700 shrink-0"
+              title="Kassenlade öffnen"
+            >
+              <DoorOpen className="w-4 h-4 text-amber-400" />
+              <span className="hidden xl:inline">Lade</span>
+            </button>
+          )}
+
+          <div className="flex-1 min-w-[4px]" />
+
+          <div className="flex flex-col items-end leading-none mr-1 shrink-0">
+            <span className="text-[11px] text-slate-400 font-bold">Gesamt</span>
+            <span className="font-mono font-extrabold text-2xl xl:text-3xl text-emerald-400 leading-tight">
+              {formatCents(totalGrossCents)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={cart.length === 0 || isProcessing}
+            onClick={() => void handleCheckout(posOutputMode, 'CASH', true)}
+            className="pos-touch-btn min-h-[52px] px-3.5 xl:px-4 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-black text-sm flex items-center gap-1.5 shadow shrink-0"
+            title="1-Tap Bar Passend sofort verbuchen"
+          >
+            <Zap className="w-4 h-4" />
+            <span>Bar Passend</span>
+          </button>
+
+          <button
+            data-testid="pos-checkout-btn-desktop"
+            type="button"
+            disabled={cart.length === 0 || isProcessing}
+            onClick={() => {
+              triggerHapticFeedback();
+              setSelectedCartItemIds(cart.map((i) => i.id));
+              setGivenCents(0);
+              setTipCents(0);
+              setShowCheckoutModal(true);
+            }}
+            className={`pos-touch-btn min-h-[52px] px-5 xl:px-7 rounded-2xl font-black text-base flex items-center justify-center gap-2 shadow-xl transition shrink-0 ${
+              cart.length > 0 && !isProcessing
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
+            }`}
+          >
+            <Banknote className="w-5 h-5" />
+            <span>Kassieren</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Mobiler Warenkorb-Drawer (<lg) */}
+      {showMobileCart && (
+        <div className="fixed inset-0 z-50 lg:hidden flex justify-end bg-black/75 backdrop-blur-sm animate-in fade-in">
+          <div className="flex-1" onClick={() => setShowMobileCart(false)} />
+          <div className="w-full max-w-sm bg-slate-900 border-l border-slate-700 h-full p-4 flex flex-col shadow-2xl safe-top safe-bottom">
+            {renderCartContent(true)}
+            <div className="pt-3 border-t border-slate-800 mt-2 flex gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowHistoryModal(true)}
-                className="h-7 px-2 rounded-[7px] bg-slate-800 border border-slate-700 text-slate-300 font-bold text-[12px] flex items-center gap-1 hover:text-white transition active:scale-95"
-                title="Bestellhistorie ansehen"
+                disabled={cart.length === 0 || isProcessing}
+                onClick={() => {
+                  setSelectedCartItemIds(cart.map((i) => i.id));
+                  setGivenCents(0);
+                  setTipCents(0);
+                  setShowMobileCart(false);
+                  setShowCheckoutModal(true);
+                }}
+                className="flex-1 min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-between px-4"
               >
-                <History className="w-3.5 h-3.5 text-blue-400" />
-                <span>Historie</span>
+                <span>Kassieren</span>
+                <span className="font-mono">{formatCents(totalGrossCents)}</span>
               </button>
-              {cart.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCart([])}
-                  className="h-7 px-2 rounded-[7px] bg-transparent border border-red-800 text-red-400 font-bold text-[12px] flex items-center gap-1 hover:bg-red-950/40 transition active:scale-95"
-                  title="Warenkorb leeren"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Leeren</span>
-                </button>
-              )}
             </div>
-          </div>
-
-          {/* Positionen: 48px mit Linie oben; Name 14px bold, Preis Mono 12px Gelb; - / Menge / + jeweils 34x34 */}
-          <div className="flex-1 overflow-y-auto min-h-0 divide-y divide-slate-800 pr-0.5">
-            {cart.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center py-10 text-xs text-slate-400 font-medium">
-                <Package className="w-8 h-8 text-slate-700 mb-2 stroke-[1.5]" />
-                <span>Keine Artikel im Warenkorb.</span>
-              </div>
-            ) : (
-              cart.map((item) => (
-                <div
-                  key={item.id}
-                  className="h-12 flex items-center justify-between gap-2 border-t border-slate-800"
-                >
-                  <div className="flex flex-col min-w-0 pr-1">
-                    <span className="font-extrabold text-[14px] text-white truncate max-w-[150px]">
-                      {item.name}
-                    </span>
-                    <span className="font-mono font-bold text-[12px] text-amber-400">
-                      {formatCents(Math.round(((item.price + item.deposit) * item.quantity) * 100))}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => updateQty(item.id, -1)}
-                      className="w-[34px] h-[34px] rounded-lg bg-slate-800 border border-slate-700 text-slate-200 flex items-center justify-center active:scale-95"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="w-[18px] text-center font-extrabold text-[14px] text-white">
-                      {item.quantity}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => updateQty(item.id, 1)}
-                      className="w-[34px] h-[34px] rounded-lg bg-[#059669] text-white flex items-center justify-center active:scale-95"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Aktionsleiste unten (72 px, Fläche, Linie oben 1 px) */}
-      <div className="h-[72px] flex-none flex items-center gap-2.5 px-3 bg-slate-900 border-t border-slate-700 select-none shadow-2xl">
-        {/* Ausgabe-Modus als Umschalter (Radius 12, innen h 44: „Nur Kassieren“ | „Wertmarken“ | „Gutschein + Gegenbon“; aktiv Grün) */}
-        <div className="flex p-1 rounded-xl border border-slate-800 bg-slate-950 gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setPosOutputMode('COUNTER_DIRECT')}
-            className={`h-11 px-3.5 rounded-lg border-0 text-[13px] transition ${
-              posOutputMode === 'COUNTER_DIRECT'
-                ? 'bg-[#059669] text-white font-extrabold shadow-sm'
-                : 'bg-transparent text-slate-400 hover:text-slate-200 font-bold'
-            }`}
-          >
-            Nur Kassieren
-          </button>
-          <button
-            type="button"
-            onClick={() => setPosOutputMode('COUNTER_VOUCHER')}
-            className={`h-11 px-3.5 rounded-lg border-0 text-[13px] transition ${
-              posOutputMode === 'COUNTER_VOUCHER'
-                ? 'bg-[#059669] text-white font-extrabold shadow-sm'
-                : 'bg-transparent text-slate-400 hover:text-slate-200 font-bold'
-            }`}
-          >
-            Wertmarken
-          </button>
-          <button
-            type="button"
-            onClick={() => setPosOutputMode('COUNTER_DUAL')}
-            className={`h-11 px-3.5 rounded-lg border-0 text-[13px] transition ${
-              posOutputMode === 'COUNTER_DUAL'
-                ? 'bg-[#059669] text-white font-extrabold shadow-sm'
-                : 'bg-transparent text-slate-400 hover:text-slate-200 font-bold'
-            }`}
-          >
-            Gutschein + Gegenbon
-          </button>
-        </div>
-
-        {/* Ein Papierbon-Knopf (h 52, Drucker-Symbol + „Papierbon“ + Abzeichen AUS/AKTIV) */}
-        <button
-          type="button"
-          onClick={() => {
-            triggerHapticFeedback();
-            setPrintReceipt((prev) => !prev);
-          }}
-          className="h-[52px] px-3.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 font-bold text-[13px] flex items-center gap-1.5 hover:text-white transition active:scale-95 shrink-0"
-          title="Papierbon-Druck ein- oder ausschalten"
-        >
-          <Printer className="w-4 h-4 text-slate-400" />
-          <span>Papierbon</span>
-          <span
-            className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
-              printReceipt ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'
-            }`}
-          >
-            {printReceipt ? 'AKTIV' : 'AUS'}
-          </span>
-        </button>
-
-        {/* Abstand flex: 1 */}
-        <div className="flex-1" />
-
-        {/* Gesamt über Summe (JetBrains Mono 800, 34 px, Grün) */}
-        <div className="flex flex-col items-end leading-none mr-2 shrink-0">
-          <span className="text-[11px] text-slate-400 font-bold">Gesamt</span>
-          <span className="font-mono font-extrabold text-[34px] text-emerald-400 leading-tight">
-            {formatCents(Math.round(totalAmount * 100))}
-          </span>
-        </div>
-
-        {/* Kassieren 308x56, Radius 14, 18 px 900, Geldschein-Symbol */}
-        <button
-          id="pos-checkout-btn"
-          data-testid="pos-checkout-btn"
-          disabled={cart.length === 0 || isProcessing}
-          onClick={() => {
-            triggerHapticFeedback();
-            setSelectedCartItemIds(cart.map((i) => i.id));
-            setGivenAmount(0);
-            setTipCents(0);
-            setShowCheckoutModal(true);
-          }}
-          className={`pos-touch-btn w-[308px] h-14 rounded-[14px] font-black text-[18px] flex items-center justify-center gap-2 shadow-2xl transition active:scale-[0.98] shrink-0 ${
-            cart.length > 0 && !isProcessing
-              ? 'bg-[#059669] hover:bg-[#047857] text-white shadow-emerald-950/60'
-              : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
-          }`}
-        >
-          <Banknote className="w-5 h-5" />
-          <span>Kassieren</span>
-        </button>
-      </div>
-
-      {/* Neuer Kassiervorgang (Scheine/Münzen nebeneinander, 4-Pfeile-Trinkgeld & Teilzahlung) */}
-      {showCheckoutModal && (() => {
-        const isPartial = payableItems.length < cart.length;
-
-        return (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 animate-in fade-in">
-            <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl max-h-[96vh] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95">
-              {/* Modal Header mit 4-Pfeile Trinkgeld & großem Betrag */}
-              <div className="p-3 sm:p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between flex-wrap gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="bg-emerald-600 text-white p-2.5 rounded-xl shadow">
-                    <Banknote className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base sm:text-lg font-black">Bezahlvorgang &amp; Kasse</h3>
-                    <p className="text-xs text-slate-400">
-                      {isPartial ? `Teilzahlung (${payableItems.length} von ${cart.length} Artikeln)` : 'Vollständige Zahlung'} • {stationName}
-                    </p>
-                  </div>
-                </div>
-
-                {/* 4-Pfeile Trinkgeldsystem (wie in der Bedienansicht) */}
-                <div className="flex items-center gap-2 sm:gap-3 bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800 shadow">
-                  {/* Linke Pfeile: 1,00 € Schritte vor dem Komma */}
-                  <div className="flex flex-col items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={roundUpEuro}
-                      aria-label="Auf nächsten vollen Euro aufrunden"
-                      className="w-10 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-emerald-400 font-bold transition shadow"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
-                    <span className="text-[10px] font-mono font-bold text-slate-400">1 €</span>
-                    <button
-                      type="button"
-                      onClick={roundDownEuro}
-                      disabled={tipCents <= 0}
-                      aria-label="1 Euro abziehen"
-                      className="w-10 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-30 disabled:pointer-events-none shadow"
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Mitte: Betrag inkl. Trinkgeld */}
-                  <div className="text-center px-2 min-w-[120px]">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Zu zahlen:</span>
-                    <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono leading-none">
-                      {formatCents(payableTotalCents + tipCents)}
-                    </span>
-                    {tipCents > 0 && (
-                      <div className="text-[11px] font-bold text-amber-400 mt-0.5">
-                        + {formatCents(tipCents)} Trinkgeld
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Rechte Pfeile: 0,50 € Schritte nach dem Komma */}
-                  <div className="flex flex-col items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={roundUp50Cents}
-                      aria-label="Auf nächste 50 Cent aufrunden"
-                      className="w-10 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-blue-400 font-bold transition shadow"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
-                    <span className="text-[10px] font-mono font-bold text-slate-400">0,50 €</span>
-                    <button
-                      type="button"
-                      onClick={roundDown50Cents}
-                      disabled={tipCents <= 0}
-                      aria-label="50 Cent abziehen"
-                      className="w-10 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-30 disabled:pointer-events-none shadow"
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => {
-                    setShowCheckoutModal(false);
-                    setTipCents(0);
-                  }}
-                  className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-400 hover:text-white transition"
-                  title="Schließen"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* Modal Body: Split View (Links: Zahlungs-Buttons & Rechner | Rechts: Artikel-Auswahl & Teilzahlung) */}
-              <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
-                {/* Left Column: Aktions-Buttons & Scheine/Münzen Rechner */}
-                <div className="flex-1 p-4 sm:p-5 overflow-y-auto border-b md:border-b-0 md:border-r border-slate-800 space-y-3">
-                  {/* Top Action Buttons (Rot Abbrechen, Grün Barzahlung, Blau Kartenzahlung, Amber Wertmarke) */}
-                  <div className={`grid gap-2 ${hasAnyCardPaymentConfigured(config) ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCheckoutModal(false);
-                        setTipCents(0);
-                      }}
-                      className="min-h-[50px] rounded-xl font-black text-xs sm:text-sm bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-950/50 flex items-center justify-center gap-1.5 transition active:scale-95"
-                    >
-                      <X className="w-4 h-4" />
-                      <span>Abbrechen</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isProcessing || payableItems.length === 0}
-                      onClick={() => handleCheckout('COUNTER_DIRECT', 'CASH')}
-                      className="min-h-[50px] rounded-xl font-black text-xs sm:text-sm bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-lg shadow-emerald-950/60 flex items-center justify-center gap-1.5 transition active:scale-95"
-                      title="Barzahlung als Direktverkauf (ohne Wertmarken)"
-                    >
-                      <Banknote className="w-4 h-4" />
-                      <span>Barzahlung</span>
-                    </button>
-
-                    {hasAnyCardPaymentConfigured(config) && (
-                      <button
-                        type="button"
-                        disabled={isProcessing || payableItems.length === 0}
-                        onClick={() => {
-                          const activeCard = getActiveCardPaymentMethod(config);
-                          if (activeCard) handleCheckout('COUNTER_DIRECT', activeCard);
-                        }}
-                        className="min-h-[50px] rounded-xl font-black text-xs sm:text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 shadow-md flex items-center justify-center gap-1.5 transition active:scale-95"
-                        title="Kartenzahlung als Direktverkauf"
-                      >
-                        <CreditCard className="w-4 h-4 text-blue-400" />
-                        <span>Kartenzahlung (Beta)</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={isProcessing || payableItems.length === 0}
-                      onClick={() => handleCheckout('COUNTER_VOUCHER', 'CASH')}
-                      className="min-h-[50px] rounded-xl font-black text-xs sm:text-sm bg-amber-600 hover:bg-amber-500 text-white shadow-lg shadow-amber-950/50 flex items-center justify-center gap-1.5 transition active:scale-95"
-                      title="Barzahlung mit Ausdruck von Wertmarken/Bons für Küche und Schänke"
-                    >
-                      <Ticket className="w-4 h-4" />
-                      <span>Wertmarke</span>
-                    </button>
-                  </div>
-
-                  {/* Kassenbon Druck Schalter (nur wenn in Einstellungen aktiviert) */}
-                  {isPosReceiptPrintActive && (
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
-                      <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={printReceipt}
-                          onChange={(e) => setPrintReceipt(e.target.checked)}
-                          className="w-4 h-4 rounded accent-blue-500 cursor-pointer"
-                        />
-                        <Printer className="w-4 h-4 text-blue-400" />
-                        <span>Kassenbon am Kassen-Drucker drucken</span>
-                      </label>
-                      <span className="text-[10px] text-slate-400 font-semibold">{printReceipt ? 'Aktiv' : 'Aus'}</span>
-                    </div>
-                  )}
-
-                  {/* Bargeld-Rückgeldrechner nebeneinander, kein Scrollen nötig */}
-                  <div>
-                    <ChangeCalculator
-                      layout="side-by-side"
-                      amountDueCents={payableTotalCents + tipCents}
-                      amountDue={(payableTotalCents + tipCents) / 100}
-                      givenCents={Math.round(givenAmount * 100)}
-                      givenAmount={givenAmount}
-                      onGivenChange={(val) => setGivenAmount(val)}
-                      defaultExpanded={true}
-                    />
-                  </div>
-                </div>
-
-                {/* Right Column: Artikel-Auswahl & Teilzahlung */}
-                <div className="w-full md:w-[340px] bg-slate-950 p-4 sm:p-5 flex flex-col justify-between overflow-hidden">
-                  <div className="flex-1 flex flex-col min-h-0">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-800 mb-2">
-                      <h4 className="text-xs font-black uppercase text-slate-400 tracking-wider">
-                        Artikel ({payableItems.reduce((s, i) => s + i.quantity, 0)} von {cart.reduce((s, i) => s + i.quantity, 0)})
-                      </h4>
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCartItemIds(cart.map((i) => i.id))}
-                          className="text-blue-400 hover:text-blue-300 font-bold underline"
-                        >
-                          Alle
-                        </button>
-                        <span className="text-slate-600">|</span>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCartItemIds([])}
-                          className="text-slate-400 hover:text-slate-300 font-bold underline"
-                        >
-                          Keine
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
-                      {cart.map((item) => {
-                        const isSelected = selectedCartItemIds.includes(item.id);
-                        return (
-                          <div
-                            key={item.id}
-                            data-testid="checkout-item-row"
-                            onClick={() => {
-                              setSelectedCartItemIds((prev) =>
-                                prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
-                              );
-                            }}
-                            className={`p-2.5 rounded-xl border cursor-pointer select-none transition flex items-center justify-between gap-2 text-xs ${
-                              isSelected
-                                ? 'bg-slate-900 border-emerald-500/80 text-white shadow-sm ring-1 ring-emerald-500/30'
-                                : 'bg-slate-950 border-slate-800 text-slate-500 opacity-60'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => {}}
-                                className="w-4 h-4 rounded accent-emerald-500 cursor-pointer pointer-events-none"
-                              />
-                              <div className="truncate">
-                                <span className="font-extrabold text-xs text-white">
-                                  {item.quantity}x {item.name}
-                                </span>
-                                {item.variantName && (
-                                  <div className="text-[10px] text-emerald-400 font-semibold">{item.variantName}</div>
-                                )}
-                              </div>
-                            </div>
-                            <span className="font-mono font-bold text-emerald-400 whitespace-nowrap">
-                              {formatCents(Math.round(((item.price + item.deposit) * item.quantity) * 100))}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Teilzahlungs-Hinweis & Abschluss */}
-                  <div className="pt-3 border-t border-slate-800 space-y-2.5 mt-2">
-                    {isPartial && (
-                      <div className="bg-amber-950/60 border border-amber-800/80 text-amber-300 p-2.5 rounded-xl text-[11px] font-bold">
-                        <span>Teilzahlung aktiv: {payableItems.length} Positionen gewählt.</span>
-                        <div className="text-[10px] text-amber-400 font-normal mt-0.5">
-                          Verbleibender Rest ({formatCents(Math.round((totalAmount - payableTotal) * 100))}) bleibt im Warenkorb.
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex justify-between items-baseline">
-                      <span className="text-xs text-slate-400 font-bold">Zu zahlen:</span>
-                      <span className="text-2xl font-black text-emerald-400 font-mono">
-                        {formatCents(Math.round((payableTotal) * 100))}
-                      </span>
-                    </div>
-
-                    <button
-                      disabled={isProcessing || payableItems.length === 0}
-                      onClick={() => handleCheckout()}
-                      className="pos-touch-btn w-full h-14 rounded-[14px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-base flex items-center justify-center gap-2 shadow-xl active:scale-98 transition"
-                    >
-                      <Check className="w-5 h-5" />
-                      <span>
-                        {isProcessing
-                          ? 'Wird gebucht & gedruckt...'
-                          : 'Jetzt kassieren'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Kassenabschluss & Beleg-Auswahl Modal (Bild 1) */}
-      {completedPayment && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl max-w-md w-full shadow-2xl text-center space-y-4">
-            {!showEBonModal ? (
-              <>
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <h3 className="text-lg font-black text-white flex items-center gap-2">
-                    <Receipt className="w-5 h-5 text-emerald-400" />
-                    <span>Zahlung verbucht</span>
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={closeCompletedPayment}
-                    className="p-1.5 text-slate-400 hover:text-white rounded-xl bg-slate-800"
-                    title="Schließen"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {completedPayment.invoiceNumber && (
-                  <div className="font-mono text-xs text-slate-400">
-                    Beleg-Nr. {completedPayment.invoiceNumber}
-                  </div>
-                )}
-
-                {/* Große Rückgeld-Anzeige bei Barzahlung */}
-                {Number(completedPayment.changeAmount || 0) > 0 && (
-                  <div className="p-4 bg-amber-950/40 border-2 border-amber-500/60 rounded-xl animate-in zoom-in-95">
-                    <div className="text-xs font-bold text-amber-300 uppercase tracking-widest">
-                      Rückgeld herausgeben:
-                    </div>
-                    <div className="text-4xl font-black text-amber-400 font-mono mt-1">
-                      {Number(completedPayment.changeAmount).toFixed(2).replace('.', ',')} €
-                    </div>
-                  </div>
-                )}
-
-                <div className="text-xs font-semibold text-slate-400 pt-1">
-                  Kassenbeleg an den Gast übergeben:
-                </div>
-
-                {/* Auswahl-Schaltflächen */}
-                {isPosInternetActive && config?.isInternetOnline === false && (
-                  <div className="flex items-center justify-center gap-2 text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 py-2 px-4 rounded-xl">
-                    <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>E-Bon offline (Keine Internetverbindung am Kassenserver)</span>
-                  </div>
-                )}
-                <div className="flex flex-wrap gap-3 w-full justify-center pt-2">
-                  {/* Papierbon: Nur aktiv wenn in den Einstellungen aktiviert */}
-                  {isPosReceiptPrintActive && (
-                    <button
-                      type="button"
-                      disabled={!completedPayment.id}
-                      onClick={handlePrintPaperReceipt}
-                      className="pos-touch-btn flex-1 min-w-[130px] h-20 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black flex flex-col items-center justify-center gap-1 disabled:bg-slate-800 disabled:text-slate-500 transition active:scale-95 shadow"
-                    >
-                      <Printer className="w-6 h-6" />
-                      <span className="text-sm">{posReceiptPrinted ? 'Erneut drucken' : 'Papierbon'}</span>
-                    </button>
-                  )}
-
-                  {/* E-Bon: Digitaler Beleg per QR-Code */}
-                  {isPosEBonAvailable && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHapticFeedback();
-                        setShowEBonModal(true);
-                      }}
-                      className="pos-touch-btn flex-1 min-w-[130px] h-20 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex flex-col items-center justify-center gap-1 transition active:scale-95 shadow shadow-emerald-950/60"
-                    >
-                      <QrCode className="w-6 h-6" />
-                      <span className="text-sm">Digitaler E-Bon</span>
-                    </button>
-                  )}
-
-                  {/* Kein Beleg */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHapticFeedback();
-                      closeCompletedPayment();
-                    }}
-                    className="pos-touch-btn flex-1 min-w-[130px] h-20 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black flex flex-col items-center justify-center gap-1 transition active:scale-95"
-                  >
-                    <Ban className="w-6 h-6" />
-                    <span className="text-sm">Kein Beleg</span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              /* E-Bon QR-Code Übertragungs-Maske */
-              <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    <Receipt className="w-5 h-5 text-emerald-400" />
-                    <span>Digitaler E-Bon (§ 33)</span>
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowEBonModal(false)}
-                    className="p-1.5 text-slate-400 hover:text-white rounded-xl bg-slate-800"
-                    title="Zurück"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* QR-Code Modus */}
-                <div className="space-y-3">
-                  {qrDataUrl ? (
-                    <div className="bg-white p-3 rounded-2xl w-52 h-52 mx-auto flex items-center justify-center shadow-lg border-2 border-slate-700">
-                      <img src={qrDataUrl} alt="Digitaler E-Bon QR-Code" className="w-full h-full" />
-                    </div>
-                  ) : (
-                    <div className="p-8 bg-slate-950 rounded-2xl border border-slate-800 text-slate-400 text-xs flex flex-col items-center justify-center gap-2">
-                      <RefreshCw className="w-5 h-5 animate-spin text-emerald-400" />
-                      <span>Erzeuge QR-Code...</span>
-                    </div>
-                  )}
-                  <p className="text-xs text-slate-300 font-bold">
-                    Gast scannt diesen QR-Code mit der normalen Smartphone-Kamera:
-                  </p>
-
-                  {completedPayment.digitalReceiptUrl && (
-                    <div className="bg-slate-950 p-2.5 rounded-2xl border border-slate-800 font-mono text-xs text-emerald-400 break-all select-all">
-                      {completedPayment.digitalReceiptUrl}
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={closeCompletedPayment}
-                  className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-2xl text-sm shadow-lg"
-                >
-                  Fertig / Kasse frei
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}
 
-      {/* Allergen Info Modal */}
-      {selectedProductInfo && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 p-6 rounded-2xl max-w-sm w-full shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-2">{selectedProductInfo.name}</h3>
+      {/* Checkout Modal */}
+      <PosCheckoutModal
+        isOpen={showCheckoutModal}
+        stationName={stationName}
+        config={config}
+        cart={cart}
+        selectedCartItemIds={selectedCartItemIds}
+        setSelectedCartItemIds={setSelectedCartItemIds}
+        givenCents={givenCents}
+        setGivenCents={setGivenCents}
+        tipCents={tipCents}
+        setTipCents={setTipCents}
+        outputMode={posOutputMode}
+        isProcessing={isProcessing}
+        onCheckout={(mode, method) => void handleCheckout(mode, method, false)}
+        onClose={() => {
+          setShowCheckoutModal(false);
+          setTipCents(0);
+        }}
+      />
 
-            <div className="space-y-3 text-xs text-slate-300">
-              <div>
-                <span className="font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                  Enthaltene Allergene:
-                </span>
-                {(() => {
-                  try {
-                    const list: string[] = selectedProductInfo.allergens ? JSON.parse(selectedProductInfo.allergens) : [];
-                    if (list.length === 0) return <span className="text-slate-500">Keine deklarierungspflichtigen Allergene</span>;
-                    return (
-                      <div className="flex flex-wrap gap-1">
-                        {list.map((code) => (
-                          <span key={code} className="bg-slate-800 px-2 py-0.5 rounded text-amber-300 font-semibold">
-                            {EU_ALLERGENS.find((a) => a.code === code)?.name || code}
-                          </span>
-                        ))}
-                      </div>
-                    );
-                  } catch {
-                    return <span className="text-slate-500">Keine Angaben</span>;
-                  }
-                })()}
-              </div>
-
-              {selectedProductInfo.hasAgeRestriction && selectedProductInfo.minAge && (
-                <div className="bg-red-500/10 border border-red-500/30 p-2.5 rounded-xl text-red-300 flex items-center gap-2">
-                  <ShieldAlert className="w-5 h-5 text-red-400" />
-                  <span>Jugendschutz: Ab {selectedProductInfo.minAge} Jahren (Geboren bis: {selectedProductInfo.minAge === 18 ? minBirth18.formattedDate : minBirth16.formattedDate})</span>
-                </div>
-              )}
-            </div>
-
-            <button
-              onClick={() => setSelectedProductInfo(null)}
-              className="mt-6 w-full py-2.5 bg-slate-800 hover:bg-slate-700 font-bold text-white rounded-xl text-sm"
-            >
-              Schließen
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Options / Variant Selection Modal */}
-      {productWithOptions && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4">
+      {/* Beleg-Auswahl nach Abschluss */}
+      {completedPayment && !showEBonModal && (
+        <div className="fixed inset-0 z-[55] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-slate-900 border border-slate-700 p-5 sm:p-6 rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto shadow-2xl text-center space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div>
-                <span className="text-xs text-emerald-400 font-bold uppercase">Auswahl & Zusätze</span>
-                <h3 className="text-lg font-black text-white">{productWithOptions.name}</h3>
-              </div>
+              <h3 className="text-lg font-black text-white flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-emerald-400" />
+                <span>Zahlung verbucht</span>
+              </h3>
               <button
-                onClick={() => setProductWithOptions(null)}
-                className="p-2 text-slate-400 hover:text-white rounded-xl bg-slate-800"
+                type="button"
+                onClick={() => setCompletedPayment(null)}
+                className="w-10 h-10 flex items-center justify-center text-slate-400 hover:text-white rounded-xl bg-slate-800"
+                aria-label="Schließen"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Varianten / Sorten wenn vorhanden */}
-            {productWithOptions.variants && productWithOptions.variants.length > 0 && (
-              <div>
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  Sorte / Variante wählen:
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {productWithOptions.variants.map((v) => {
-                    const active = selectedVariant?.name === v.name;
-                    return (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => setSelectedVariant(v)}
-                        className={`p-3 rounded-2xl text-xs font-bold border text-left transition ${
-                          active
-                            ? 'bg-emerald-600 border-emerald-400 text-white shadow'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="truncate font-black">{v.name}</div>
-                        <div className="text-[11px] opacity-80 mt-0.5 font-mono">
-                          {((v as any).priceDeltaCents ?? Math.round(((v as any).priceDelta ?? 0) * 100)) > 0 ? `+${formatCents((v as any).priceDeltaCents ?? Math.round(((v as any).priceDelta ?? 0) * 100))}` : 'Standard'}
-                        </div>
-                      </button>
-                    );
-                  })}
+            {completedPayment.invoiceNumber && (
+              <div className="font-mono text-xs text-slate-400">Beleg-Nr. {completedPayment.invoiceNumber}</div>
+            )}
+
+            {(completedPayment.changeCents ?? 0) > 0 && (
+              <div className="p-4 bg-amber-950/40 border-2 border-amber-500/60 rounded-2xl">
+                <div className="text-xs font-bold text-amber-300 uppercase tracking-widest">Rückgeld herausgeben</div>
+                <div className="text-4xl font-black text-amber-400 font-mono mt-1">
+                  {formatCents(completedPayment.changeCents)}
                 </div>
               </div>
             )}
 
-            {/* Zusätze / Extras wenn vorhanden */}
-            {productWithOptions.options && productWithOptions.options.length > 0 && (
-              <div>
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                  Zusätze & Extras wählen:
-                </label>
-                <div className="space-y-1.5 max-h-[30vh] overflow-y-auto">
-                  {productWithOptions.options.map((opt) => {
-                    const checked = activeOptionNames.includes(opt.name);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveOptionNames((prev) =>
-                            checked ? prev.filter((n) => n !== opt.name) : [...prev, opt.name]
-                          );
-                        }}
-                        className={`w-full p-3 rounded-2xl text-xs font-bold border flex items-center justify-between transition ${
-                          checked
-                            ? 'bg-emerald-950/60 border-emerald-500 text-emerald-200 shadow-sm'
-                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`w-4 h-4 rounded-md flex items-center justify-center border text-[10px] ${
-                              checked
-                                ? 'bg-emerald-500 text-white border-emerald-400'
-                                : 'border-slate-700'
-                            }`}
-                          >
-                            {checked && <Check className="w-2.5 h-2.5 text-white" />}
-                          </span>
-                          <span>{opt.name}</span>
-                        </div>
-                        {((opt as any).priceDeltaCents ?? Math.round(((opt as any).priceDelta ?? 0) * 100)) > 0 ? (
-                          <span className="font-mono text-emerald-400">+{formatCents((opt as any).priceDeltaCents ?? Math.round(((opt as any).priceDelta ?? 0) * 100))}</span>
-                        ) : (
-                          <span className="text-slate-500 text-[10px]">Inklusive</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+            {isPosInternetActive && config?.isInternetOnline === false && (
+              <div className="flex items-center justify-center gap-2 text-xs text-amber-300 bg-amber-950/50 border border-amber-800 py-2 px-3 rounded-xl">
+                <WifiOff className="w-4 h-4 shrink-0" />
+                <span>eBon offline (kein Internet am Kassenserver)</span>
               </div>
             )}
 
-            <div className="flex items-center gap-2 pt-3 border-t border-slate-800">
+            <div className="flex flex-wrap gap-2.5 w-full justify-center pt-1">
+              {isPosReceiptPrintActive && (
+                <button
+                  type="button"
+                  disabled={!completedPayment.id}
+                  onClick={() => void handlePrintPaperReceipt()}
+                  className="pos-touch-btn flex-1 min-w-[110px] min-h-[72px] rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black flex flex-col items-center justify-center gap-1"
+                >
+                  <Printer className="w-5 h-5" />
+                  <span className="text-xs">{posReceiptPrinted ? 'Erneut drucken' : 'Papierbon'}</span>
+                </button>
+              )}
+              {isPosEBonAvailable && completedPayment.digitalReceiptUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShowEBonModal(true)}
+                  className="pos-touch-btn flex-1 min-w-[110px] min-h-[72px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex flex-col items-center justify-center gap-1"
+                >
+                  <QrCode className="w-5 h-5" />
+                  <span className="text-xs">Digitaler eBon</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setProductWithOptions(null)}
-                className="flex-1 h-12 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl text-xs font-bold"
+                onClick={() => setCompletedPayment(null)}
+                className="pos-touch-btn flex-1 min-w-[110px] min-h-[72px] rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-black flex flex-col items-center justify-center gap-1"
               >
-                Abbrechen
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (productWithOptions) {
-                    addToCart(productWithOptions, selectedVariant, activeOptionNames);
-                    setProductWithOptions(null);
-                  }
-                }}
-                className="flex-1 h-12 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl text-xs font-black shadow-lg shadow-emerald-950/50"
-              >
-                In den Korb
+                <Ban className="w-5 h-5" />
+                <span className="text-xs">Weiter</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Station Name Modal */}
+      {/* Shared eBon QR Modal */}
+      <EbonQrModal
+        isOpen={Boolean(completedPayment && showEBonModal)}
+        receiptUrl={completedPayment?.digitalReceiptUrl || null}
+        invoiceNumber={completedPayment?.invoiceNumber}
+        onClose={() => {
+          setShowEBonModal(false);
+          setCompletedPayment(null);
+        }}
+      />
+
+      {/* Shared Search Modal (z-50) */}
+      <PosSearchModal
+        isOpen={showSearchModal}
+        categories={categories}
+        productCartCounts={productCartCounts}
+        totalCartCount={totalItemCount}
+        onSelectProduct={handleProductClick}
+        onClose={() => setShowSearchModal(false)}
+      />
+
+      {/* Shared Product Options Modal (z-[60] liegt sicher über Such-Modal!) */}
+      <ProductOptionsModal
+        isOpen={Boolean(productWithOptions)}
+        product={productWithOptions}
+        zIndexClass="z-[60]"
+        onClose={() => setProductWithOptions(null)}
+        onConfirm={handleOptionsConfirm}
+      />
+
+      {/* Shared Allergen Info Modal */}
+      <AllergenInfoModal
+        isOpen={Boolean(selectedProductInfo)}
+        product={selectedProductInfo}
+        onClose={() => setSelectedProductInfo(null)}
+      />
+
+      {/* Station Settings Modal */}
       {showStationModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-6 w-full max-w-sm max-h-[92dvh] overflow-y-auto shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <h3 className="font-black text-base text-white flex items-center gap-2">
                 <Store className="w-4 h-4 text-emerald-400" />
-                <span>Bonkasse benennen</span>
+                <span>Bonkasse einrichten</span>
               </h3>
-              <button onClick={() => setShowStationModal(false)} className="text-slate-400 hover:text-white p-1">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={() => setShowStationModal(false)}
+                className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800 text-slate-300"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-400">
-              Vergib einen individuellen Namen für dieses Terminal (z. B. <em>Bonkasse 1</em>, <em>Theke Hauptzelt</em>, <em>Grillkasse</em>). Dieser Name erscheint auch im Kundendisplay.
-            </p>
             <input
               type="text"
               value={editStationName}
               onChange={(e) => setEditStationName(e.target.value)}
-              placeholder="z. B. Bonkasse 2, Grillkasse"
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-bold"
+              placeholder="z. B. Bonkasse 1, Grillkasse"
+              className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-bold"
             />
-            <label className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 cursor-pointer">
-              <span className="text-xs font-bold text-slate-300">
-                Kassenlade angeschlossen
-                <span className="block text-[10px] font-semibold text-slate-500">
-                  Deaktivieren, wenn an diesem Terminal keine Lade hängt – dann erscheint beim Kassieren keine Warnung.
-                </span>
-              </span>
+            <label className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 cursor-pointer min-h-[48px]">
+              <span className="text-xs font-bold text-slate-300">Kassenlade angeschlossen</span>
               <input
                 type="checkbox"
                 checked={editDrawerConnected}
@@ -1641,21 +1101,16 @@ function PosCounterContent() {
               />
             </label>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-300">
-                Zugeordneter Bondrucker dieser Station
-                <span className="block text-[10px] font-semibold text-slate-500">
-                  Auswahl des Netzwerk- oder USB-Druckers für Kassenbons & Belege dieser Station.
-                </span>
-              </label>
+              <label className="text-xs font-bold text-slate-300 block">Zugeordneter Bondrucker</label>
               <select
                 value={editPosPrinterId}
                 onChange={(e) => setEditPosPrinterId(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-medium focus:border-emerald-500 outline-none"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
               >
-                <option value="">Automatisch (Standard Küchen-/Thekendrucker)</option>
+                <option value="">Automatisch (Standarddrucker)</option>
                 {allPrinters.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} {p.ip ? `(${p.ip})` : p.devicePath ? `(${p.devicePath})` : ''} {p.type === 'NETWORK' ? '[Netzwerk]' : p.type ? `[${p.type}]` : ''}
+                    {p.name} ({p.ipAddress})
                   </option>
                 ))}
               </select>
@@ -1664,7 +1119,7 @@ function PosCounterContent() {
               <button
                 type="button"
                 onClick={() => setShowStationModal(false)}
-                className="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl text-xs font-bold"
+                className="px-4 min-h-[44px] bg-slate-800 text-slate-300 rounded-xl text-xs font-bold"
               >
                 Abbrechen
               </button>
@@ -1672,24 +1127,17 @@ function PosCounterContent() {
                 type="button"
                 onClick={() => {
                   const clean = editStationName.trim() || 'Bonkasse 1';
-                  const cleanId = clean.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'pos_1';
                   setStationName(clean);
-                  setStationId(cleanId);
-                  setEditDrawerConnected(editDrawerConnected);
                   setPosPrinterId(editPosPrinterId);
                   localStorage.setItem('openbon_pos_name', clean);
-                  localStorage.setItem('openbon_pos_id', cleanId);
                   localStorage.setItem('openbon_pos_printer_id', editPosPrinterId);
                   localStorage.setItem('pos_drawer_connected', editDrawerConnected ? '1' : '0');
+                  window.dispatchEvent(new CustomEvent('openbon:pos_station_changed', { detail: clean }));
                   const anyHasDrawer = allPrinters.some((p: any) => p.isActive && p.hasCashDrawer);
                   setHasDrawerAvailable(editDrawerConnected && (Boolean(editPosPrinterId) || anyHasDrawer));
-                  if (socket) {
-                    socket.emit('pos:station_online', { stationId: cleanId, stationName: clean });
-                    socket.emit('pos:register_station', { stationId: cleanId, stationName: clean });
-                  }
                   setShowStationModal(false);
                 }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow"
+                className="px-4 min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black"
               >
                 Speichern
               </button>
@@ -1698,228 +1146,7 @@ function PosCounterContent() {
         </div>
       )}
 
-      {/* Search Modal mit Touch-Bildschirmtastatur */}
-      {showSearchModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl h-[90vh] max-h-[720px] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95">
-            {/* Modal Header */}
-            <div className="p-3 sm:p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="bg-emerald-600 text-white p-2 rounded-xl shadow">
-                  <Search className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base sm:text-lg font-black">Artikelsuche</h3>
-                  <p className="text-xs text-slate-400">Schnellsuche per Touch-Tastatur oder Tippen</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowSearchModal(false)}
-                className="p-2 bg-slate-800 hover:bg-slate-700 rounded-2xl text-slate-400 hover:text-white transition"
-                title="Schließen"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Content: Split View (Links: Suchfeld & Trefferliste | Rechts: Touch-Tastatur) */}
-            <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
-              {/* Left Column: Suchfeld & gefilterte Artikel */}
-              <div className="flex-1 flex flex-col overflow-hidden p-3 sm:p-4 border-b md:border-b-0 md:border-r border-slate-800">
-                {/* Input field */}
-                <div className="relative mb-3">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                  <input
-                    type="text"
-                    autoFocus
-                    value={searchModalQuery}
-                    onChange={(e) => setSearchModalQuery(e.target.value)}
-                    placeholder="Artikel eingeben..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-2xl pl-10 pr-10 py-3 text-base text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 font-bold"
-                  />
-                  {searchModalQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchModalQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="text-xs font-bold text-slate-400 mb-2 flex items-center justify-between">
-                  <span>Treffer: {searchMatchingProducts.length} Artikel</span>
-                  {cart.length > 0 && (
-                    <span className="text-emerald-400">Im Warenkorb: {cart.reduce((s, i) => s + i.quantity, 0)}</span>
-                  )}
-                </div>
-
-                {/* Results list */}
-                <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                  {searchMatchingProducts.length === 0 ? (
-                    <div className="text-center py-12 text-slate-500 text-sm">
-                      Keine Artikel für &ldquo;{searchModalQuery}&rdquo; gefunden.
-                    </div>
-                  ) : (
-                    searchMatchingProducts.map(({ product, categoryName }) => {
-                      const isOut = product.isSoldOut;
-                      const { priceCents: effectivePriceCents } = getEffectiveProductPrice(product as any);
-                      const inCart = productCartCounts[product.id] || 0;
-
-                      return (
-                        <button
-                          key={product.id}
-                          disabled={isOut}
-                          type="button"
-                          onClick={() => {
-                            handleProductClick(product);
-                          }}
-                          className={`w-full p-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition select-none ${
-                            isOut
-                              ? 'bg-slate-950/60 border-rose-900/40 opacity-40 cursor-not-allowed line-through'
-                              : inCart > 0
-                              ? 'bg-emerald-950/40 border-emerald-500/80 shadow-md ring-1 ring-emerald-500/30'
-                              : 'bg-slate-950 border-slate-800 hover:border-emerald-500 hover:bg-slate-800/80 active:scale-98'
-                          }`}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="font-extrabold text-sm sm:text-base text-white truncate">
-                              {product.name}
-                            </div>
-                            <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                              <span className="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300 font-semibold">{categoryName}</span>
-                              {isOut && <span className="text-rose-400 font-bold">Ausverkauft</span>}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0">
-                            {inCart > 0 && (
-                              <span className="bg-emerald-600 text-white font-black font-mono text-xs px-2 py-0.5 rounded-lg shadow border border-emerald-400/50">
-                                {inCart}x
-                              </span>
-                            )}
-                            <span className="font-mono font-black text-emerald-400 text-sm sm:text-base">
-                              {formatCents(effectivePriceCents)}
-                            </span>
-                            <div className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-200">
-                              <Plus className="w-4 h-4" />
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* Right Column: Touch-Bildschirmtastatur */}
-              <div className="w-full md:w-[460px] p-3 sm:p-4 bg-slate-950 flex flex-col justify-between shrink-0">
-                <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                  Touch-Tastatur
-                </div>
-
-                <div className="flex flex-col gap-2 flex-1 justify-center">
-                  {/* Numbers row */}
-                  <div className="grid grid-cols-10 gap-1.5">
-                    {['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => handleVirtualKeyPress(k)}
-                        className="h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-black text-sm border border-slate-700 flex items-center justify-center transition shadow"
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Row QWERTZ... */}
-                  <div className="grid grid-cols-11 gap-1.5">
-                    {['Q', 'W', 'E', 'R', 'T', 'Z', 'U', 'I', 'O', 'P', 'Ü'].map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => handleVirtualKeyPress(k)}
-                        className="h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-black text-sm border border-slate-700 flex items-center justify-center transition shadow"
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Row ASDF... */}
-                  <div className="grid grid-cols-11 gap-1.5">
-                    {['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'Ö', 'Ä'].map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => handleVirtualKeyPress(k)}
-                        className="h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-black text-sm border border-slate-700 flex items-center justify-center transition shadow"
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Row YXCV... + Backspace */}
-                  <div className="flex gap-1.5">
-                    <div className="grid grid-cols-7 gap-1.5 flex-1">
-                      {['Y', 'X', 'C', 'V', 'B', 'N', 'M'].map((k) => (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => handleVirtualKeyPress(k)}
-                          className="h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-black text-sm border border-slate-700 flex items-center justify-center transition shadow"
-                        >
-                          {k}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleVirtualBackspace}
-                      className="w-16 h-11 rounded-xl bg-rose-900/60 hover:bg-rose-800 active:scale-95 text-rose-200 font-bold border border-rose-700/60 flex items-center justify-center transition shadow"
-                      title="Letztes Zeichen löschen"
-                    >
-                      ⌫
-                    </button>
-                  </div>
-
-                  {/* Bottom row: Clear, Space, Fertig */}
-                  <div className="flex gap-1.5 mt-1">
-                    <button
-                      type="button"
-                      onClick={handleVirtualClear}
-                      className="px-3 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 font-bold text-xs border border-slate-700 flex items-center justify-center transition shadow shrink-0"
-                    >
-                      Löschen
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleVirtualKeyPress(' ')}
-                      className="flex-1 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 font-bold text-xs border border-slate-700 flex items-center justify-center transition shadow tracking-wider"
-                    >
-                      Leerzeichen
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowSearchModal(false)}
-                      className="px-5 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-black text-xs border border-emerald-500 flex items-center justify-center transition shadow shrink-0 gap-1"
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>Fertig</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Bestellhistorie Modal */}
+      {/* Bestellhistorie */}
       <WaiterOrderHistoryModal
         isOpen={showHistoryModal}
         onClose={() => setShowHistoryModal(false)}
@@ -1929,10 +1156,6 @@ function PosCounterContent() {
   );
 }
 
-/**
- * Session-Gate: prueft beim Laden, ob an dieser Station eine gueltige
- * Anmeldung besteht, und zeigt sonst sofort das PIN-Pad.
- */
 export default function PosCounterPage() {
   return (
     <StationGate station="POS" label="Bonkasse (Theke)" allow={['POS_CASHIER']}>

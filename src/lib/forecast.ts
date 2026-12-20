@@ -82,7 +82,8 @@ function depositCentsOf(item: ForecastOrder['items'][number]): number {
 export function computeHourlySales(orders: ForecastOrder[]): HourlySalesData[] {
   const hoursMap = new Map<number, HourlySalesData>();
 
-  for (let h = 8; h <= 23; h++) {
+  // Voller 24-Stunden-Tag (00:00-23:59), damit auch Festzelt-Nachtstunden (00:00-04:00) erfasst werden
+  for (let h = 0; h <= 23; h++) {
     hoursMap.set(h, {
       hour: h,
       label: `${h.toString().padStart(2, '0')}:00`,

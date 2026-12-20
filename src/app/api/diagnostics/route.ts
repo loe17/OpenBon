@@ -3,7 +3,6 @@ import { logSystemActionSafe } from '@/lib/action-logger';
 import os from 'os';
 import net from 'net';
 import prisma from '@/lib/db';
-import { parseAndValidateLicense } from '@/lib/license';
 import { EscPosBuilder } from '@/lib/printer/escpos-builder';
 import networkSpooler from '@/lib/printer/network-spooler';
 import { TicketData } from '@/lib/printer/types';
@@ -74,8 +73,7 @@ export async function GET(req: Request) {
       }
     }
 
-    // 3. Lizenz- & Internet-Check
-    const license = parseAndValidateLicense(config?.licenseKey || '');
+    // 3. Internet-Check
     const internet = await checkInternetConnectivity();
 
     // 4. Drucker-Hardware Check
@@ -153,15 +151,8 @@ export async function GET(req: Request) {
       eventConfig: {
         name: config?.name || 'OpenBon Event',
         currency: config?.currency || 'EUR',
-        enableTax: config?.enableTax ?? true,
+        enableTax: config?.enableTax ?? false,
         enableGuestSelfOrder: config?.enableGuestSelfOrder ?? false,
-        haPartnerUrl: config?.haPartnerUrl || null,
-      },
-      license: {
-        tier: license.type,
-        maxDevices: license.maxDevices,
-        isValid: license.isValid,
-        features: license.features,
       },
       internet: {
         online: internet.online,

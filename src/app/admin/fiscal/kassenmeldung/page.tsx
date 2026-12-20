@@ -7,22 +7,28 @@ import {
   Printer,
   Copy,
   Check,
-  ShieldCheck,
+  Info,
   Building2,
-  Lock,
   Smartphone,
   ArrowLeft,
-  Download,
-  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { APP_VERSION, APP_NAME } from '@/lib/version';
 import { useToast } from '@/components/ui/toast';
+import type { EventConfigDTO } from '@/types/domain';
+
+interface DeviceRow {
+  id: string;
+  name: string;
+  role: string;
+  ipAddress?: string;
+}
 
 export default function KassenmeldungPage() {
-  const { success, error } = useToast();
+  const { success } = useToast();
   const [loading, setLoading] = useState(true);
-  const [config, setConfig] = useState<any>(null);
-  const [devices, setDevices] = useState<any[]>([]);
+  const [config, setConfig] = useState<EventConfigDTO | null>(null);
+  const [devices, setDevices] = useState<DeviceRow[]>([]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -33,7 +39,10 @@ export default function KassenmeldungPage() {
           fetch('/api/devices'),
         ]);
         if (cRes.ok) setConfig(await cRes.json());
-        if (dRes.ok) setDevices(await dRes.json());
+        if (dRes.ok) {
+          const d = await dRes.json();
+          if (Array.isArray(d)) setDevices(d);
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -44,75 +53,81 @@ export default function KassenmeldungPage() {
   }, []);
 
   const reportData = {
-    paragraph: '§ 146a Abs. 4 AO (Mitteilung über elektronische Aufzeichnungssysteme)',
-    organization: config?.name || 'Vereinsfest 2026',
+    documentType: 'System-Stammdatenblatt (Vereins- & Festkasse ohne TSE)',
+    organization: config?.name || 'Vereinsfest',
     organizer: config?.receiptSubHeader || 'Verein e.V.',
-    taxOfficeNumber: config?.datevClientNumber || 'Nicht hinterlegt',
-    systemType: 'PC-/Server-Kassensystem (Webbasiert)',
-    softwareName: `${APP_NAME} Community`,
+    address: [config?.addressStreet, config?.addressCity].filter(Boolean).join(', ') || 'Nicht hinterlegt',
+    taxNumber: config?.taxNumber || 'Nicht hinterlegt',
+    vatId: config?.vatId || 'Nicht hinterlegt',
+    systemType: 'Lokales Web-/Server-Kassensystem (OpenBon)',
+    softwareName: APP_NAME,
     softwareVersion: APP_VERSION,
-    systemId: config?.id || 'openbon-default',
-    commissioningDate: config?.createdAt ? new Date(config.createdAt).toLocaleDateString('de-DE') : '2026-01-01',
-    tseProvider: config?.tseProvider || 'NONE',
-    tseSerialNumber: config?.tseSerialNumber || 'NONE-DEV-001',
-    tseCertificateId: config?.tseProvider === 'SWISSBIT_USB' ? 'BSI-K-TR-0362-2020' : 'BSI-K-TR-0393-2021',
+    tseStatus: 'Keine zertifizierte TSE konfiguriert (Vereins-/Festbetrieb)',
     deviceCount: devices.length || 1,
     devices: devices.map((d) => ({
       name: d.name,
       role: d.role,
       id: d.id,
-      ip: d.ipAddress,
+      ip: d.ipAddress || 'Lokal',
     })),
   };
 
-  const handleCopyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(reportData, null, 2));
-    setCopied(true);
-    success('Meldedaten als JSON in die Zwischenablage kopiert!');
-    setTimeout(() => setCopied(false), 3000);
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(reportData, null, 2));
+      setCopied(true);
+      success('Systemdaten als JSON in die Zwischenablage kopiert!');
+      setTimeout(() => setCopied(false), 3000);
+    } catch {
+      success('Export bereit.');
+    }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  if (loading) {
+    return (
+      <div className="flex-1 flex items-center justify-center min-h-[360px] text-slate-400 gap-2">
+        <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
+        <span>Lade System-Stammdaten...</span>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-8 font-sans print:bg-white print:text-black print:p-0">
-      <div className="max-w-4xl mx-auto space-y-6">
-        {/* Header & Back (Hidden when printing) */}
-        <div className="flex items-center justify-between flex-wrap gap-4 border-b border-slate-800 pb-4 print:hidden">
+    <div className="flex-1 overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-6 font-sans print:bg-white print:text-black print:p-0">
+      <div className="max-w-4xl mx-auto space-y-5">
+        <div className="flex items-center justify-between flex-wrap gap-3 border-b border-slate-800 pb-4 print:hidden">
           <div className="flex items-center gap-3">
             <Link
               href="/admin/fiscal"
-              className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
+              aria-label="Zurück zu Exporten"
             >
               <ArrowLeft className="w-5 h-5" />
             </Link>
             <div>
-              <h1 className="text-2xl font-black text-white flex items-center gap-2 flex-wrap">
-                <FileText className="w-6 h-6 text-blue-400" />
-                <span>Kassenmeldung nach § 146a Abs. 4 AO</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                  Beta
-                </span>
+              <h1 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
+                <FileText className="w-5 h-5 text-blue-400" />
+                <span>System-Stammdatenblatt</span>
               </h1>
               <p className="text-xs text-slate-400">
-                Amtliche Übersicht zur Mitteilungspflicht elektronischer Aufzeichnungssysteme an das Finanzamt (Beta-Vorabversion)
+                Übersicht über Veranstalter, Softwareversion und eingesetzte Geräte für die Vereinsdokumentation
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handleCopyJson}
-              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 transition active:scale-95"
+              className="min-h-[44px] px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 transition"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               <span>JSON kopieren</span>
             </button>
             <button
-              onClick={handlePrint}
-              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg transition active:scale-95"
+              type="button"
+              onClick={() => window.print()}
+              className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg transition"
             >
               <Printer className="w-4 h-4" />
               <span>Drucken / PDF</span>
@@ -120,107 +135,107 @@ export default function KassenmeldungPage() {
           </div>
         </div>
 
-        {/* Info Banner */}
-        <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-800/80 text-xs text-amber-200 leading-relaxed print:hidden">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-            <div>
-              <strong>Hinweis (Beta) zur Kassenmeldung nach § 146a Abs. 4 AO:</strong>
-              <p className="mt-0.5 text-amber-200/90">
-                Diese Zusammenstellung enthält alle gesetzlich geforderten Angaben (Aufzeichnungssystem, Seriennummern,
-                Inbetriebnahme, TSE-Modul und angeschlossene Terminals) für die elektronische Übermittlung an das zuständige Finanzamt (via ERiC / MeinELSTER). Die Funktion befindet sich im Beta-Status und wurde noch nicht bei einer Betriebsprüfung im Echt-Einsatz vorgelegt.
-              </p>
-            </div>
+        <div className="p-4 rounded-2xl bg-blue-950/30 border border-blue-800/60 text-xs text-blue-200 leading-relaxed print:hidden flex items-start gap-2.5">
+          <Info className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+          <div>
+            <strong className="text-white">Hinweis zum Betriebsmodus:</strong> OpenBon läuft als Vereins- &amp;
+            Festkasse <strong>ohne zertifizierte TSE</strong>. Diese Übersicht dient der internen Vereinsdokumentation
+            (Verfahrensdokumentation / Geräteverzeichnis).
           </div>
         </div>
 
-        {/* Meldebogen / Dokumenten-Körper */}
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl print:border-none print:shadow-none print:bg-white print:text-black">
-          {/* Titelkopf */}
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 space-y-6 shadow-2xl print:border-none print:shadow-none print:bg-white print:text-black">
           <div className="border-b border-slate-800 print:border-slate-300 pb-4">
             <div className="text-xs uppercase font-bold text-slate-400 print:text-slate-600 tracking-wider">
-              Bundesrepublik Deutschland · Finanzverwaltung
+              OpenBon Systemdokumentation
             </div>
-            <h2 className="text-xl font-black text-white print:text-black mt-1">
-              Mitteilung über ein elektronisches Aufzeichnungssystem (§ 146a Abs. 4 AO)
+            <h2 className="text-lg sm:text-xl font-black text-white print:text-black mt-1">
+              Stammdaten &amp; Geräteverzeichnis ({reportData.organization})
             </h2>
           </div>
 
-          {/* Block 1: Organisation & Betreiber */}
           <div className="space-y-3">
             <h3 className="text-sm font-bold text-blue-400 print:text-blue-800 flex items-center gap-2 border-b border-slate-800 print:border-slate-200 pb-1.5">
               <Building2 className="w-4 h-4" />
-              <span>1. Angaben zum Betreiber / Steuerpflichtigen</span>
+              <span>1. Veranstalter &amp; Steuerangaben</span>
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">Name / Verein:</span>
+                <span className="text-slate-400 print:text-slate-600 block">Veranstaltung / Verein:</span>
                 <strong className="text-white print:text-black text-sm">{reportData.organization}</strong>
+                <div className="text-slate-400 print:text-slate-600 mt-0.5">{reportData.organizer}</div>
               </div>
               <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">Zusatz / Anschrift:</span>
-                <strong className="text-white print:text-black text-sm">{reportData.organizer}</strong>
+                <span className="text-slate-400 print:text-slate-600 block">Anschrift:</span>
+                <strong className="text-white print:text-black">{reportData.address}</strong>
+              </div>
+              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
+                <span className="text-slate-400 print:text-slate-600 block">Steuernummer:</span>
+                <strong className="text-white print:text-black font-mono">{reportData.taxNumber}</strong>
+              </div>
+              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
+                <span className="text-slate-400 print:text-slate-600 block">USt-IdNr.:</span>
+                <strong className="text-white print:text-black font-mono">{reportData.vatId}</strong>
               </div>
             </div>
           </div>
 
-          {/* Block 2: Elektronisches Aufzeichnungssystem */}
           <div className="space-y-3">
             <h3 className="text-sm font-bold text-blue-400 print:text-blue-800 flex items-center gap-2 border-b border-slate-800 print:border-slate-200 pb-1.5">
               <FileText className="w-4 h-4" />
-              <span>2. Angaben zum elektronischen Aufzeichnungssystem</span>
+              <span>2. Kassensystem &amp; Status</span>
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">Art des Systems:</span>
-                <strong className="text-white print:text-black">{reportData.systemType}</strong>
-              </div>
-              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">Software & Version:</span>
+                <span className="text-slate-400 print:text-slate-600 block">Software &amp; Version:</span>
                 <strong className="text-white print:text-black">{reportData.softwareName} v{reportData.softwareVersion}</strong>
               </div>
               <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">Inbetriebnahme-Datum:</span>
-                <strong className="text-white print:text-black">{reportData.commissioningDate}</strong>
+                <span className="text-slate-400 print:text-slate-600 block">Systemtyp:</span>
+                <strong className="text-white print:text-black">{reportData.systemType}</strong>
+              </div>
+              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
+                <span className="text-slate-400 print:text-slate-600 block">TSE-Status:</span>
+                <strong className="text-amber-300 print:text-black">{reportData.tseStatus}</strong>
               </div>
             </div>
           </div>
 
-          {/* Block 3: Technische Sicherheitseinrichtung (TSE) */}
-          <div className="space-y-3">
-            <h3 className="text-sm font-bold text-blue-400 print:text-blue-800 flex items-center gap-2 border-b border-slate-800 print:border-slate-200 pb-1.5">
-              <Lock className="w-4 h-4" />
-              <span>3. Angaben zur zertifizierten Sicherheitseinrichtung (TSE)</span>
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">TSE-Modul / Hersteller:</span>
-                <strong className="text-white print:text-black">{reportData.tseProvider}</strong>
-              </div>
-              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">TSE-Seriennummer:</span>
-                <strong className="text-white print:text-black font-mono">{reportData.tseSerialNumber}</strong>
-              </div>
-              <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-200">
-                <span className="text-slate-400 print:text-slate-600 block">BSI-Zertifizierungs-ID:</span>
-                <strong className="text-white print:text-black font-mono">{reportData.tseCertificateId}</strong>
-              </div>
-            </div>
-          </div>
-
-          {/* Block 4: Angeschlossene Kassen / Endgeräte */}
           <div className="space-y-3">
             <h3 className="text-sm font-bold text-blue-400 print:text-blue-800 flex items-center gap-2 border-b border-slate-800 print:border-slate-200 pb-1.5">
               <Smartphone className="w-4 h-4" />
-              <span>4. Registrierte Eingabe- und Kassen-Endgeräte ({reportData.deviceCount})</span>
+              <span>3. Registrierte Endgeräte ({reportData.deviceCount})</span>
             </h3>
-            <div className="border border-slate-800 print:border-slate-200 rounded-2xl overflow-hidden">
+
+            {/* Mobile Cards (<md) */}
+            <div className="md:hidden print:hidden space-y-2">
+              {devices.length === 0 ? (
+                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400 text-center">
+                  1 Hauptkassen-Terminal (Server) aktiv
+                </div>
+              ) : (
+                devices.map((d) => (
+                  <div key={d.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+                    <div className="flex justify-between font-bold text-white">
+                      <span>{d.name}</span>
+                      <span className="text-blue-300">{d.role}</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 truncate">
+                      {d.ipAddress || 'Lokal'} · {d.id}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Desktop & Print Table */}
+            <div className="hidden md:block print:block border border-slate-800 print:border-slate-200 rounded-2xl overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-950 print:bg-slate-100 text-slate-400 print:text-slate-600 border-b border-slate-800 print:border-slate-200">
                   <tr>
                     <th className="p-2.5">Gerätename</th>
                     <th className="p-2.5">Rolle</th>
-                    <th className="p-2.5">Geräte-ID / UUID</th>
+                    <th className="p-2.5">Geräte-ID</th>
                     <th className="p-2.5">Netzwerk-IP</th>
                   </tr>
                 </thead>
@@ -233,7 +248,7 @@ export default function KassenmeldungPage() {
                     </tr>
                   ) : (
                     devices.map((d) => (
-                      <tr key={d.id} className="hover:bg-slate-800/40">
+                      <tr key={d.id}>
                         <td className="p-2.5 font-bold text-white print:text-black">{d.name}</td>
                         <td className="p-2.5 text-slate-300 print:text-slate-700">{d.role}</td>
                         <td className="p-2.5 font-mono text-[11px] text-slate-400 print:text-slate-600">{d.id}</td>

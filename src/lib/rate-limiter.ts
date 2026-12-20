@@ -271,10 +271,25 @@ export function registerSimpleAttempt(key: string, windowMs = 60 * 1000): void {
 }
 
 export function getClientKey(req: Request, suffix: string): string {
-  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  const real = req.headers.get('x-real-ip')?.trim();
-  const base = fwd || real || 'unknown-ip';
+  const trustProxy = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true';
+  const fwd = trustProxy ? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() : undefined;
+  const real = trustProxy ? req.headers.get('x-real-ip')?.trim() : undefined;
+  const base = fwd || real || req.headers.get('x-device-id')?.trim() || 'local-client';
   return `${suffix}:${base.slice(0, 64)}`;
+}
+
+/** Bereinigt abgelaufene Rate-Limit-Eintraege im Speicher (verhindert RAM-Wachstum). */
+export function pruneRateLimitStore(): number {
+  const now = Date.now();
+  let removed = 0;
+  for (const [key, rec] of attemptStore.entries()) {
+    if (key === GLOBAL_FLOOD_KEY) continue;
+    if (rec.lockUntil <= now && now - rec.firstAttempt > 15 * 60 * 1000) {
+      attemptStore.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 function checkGlobalFlood(): { allowed: boolean; remainingSeconds: number } {

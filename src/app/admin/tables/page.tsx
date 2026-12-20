@@ -97,8 +97,10 @@ export default function AdminTablesPage() {
   const [markerNumberOnly, setMarkerNumberOnly] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
 
-  // Dragging in Floorplan
+  // Dragging & Touch-Move in Floorplan
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [touchMoveMode, setTouchMoveMode] = useState(false);
+  const [selectedMoveTableId, setSelectedMoveTableId] = useState<string | null>(null);
 
   // Insert Menu Popup
   const [insertPopup, setInsertPopup] = useState<{
@@ -340,16 +342,15 @@ export default function AdminTablesPage() {
     }
   };
 
-  const handleDropOnFloor = async (targetX: number, targetY: number) => {
-    if (!draggingId) return;
-    const table = tables.find((t) => t.id === draggingId);
+  const moveTableToCell = async (tableId: string, targetX: number, targetY: number) => {
+    const table = tables.find((t) => t.id === tableId);
     if (!table) return;
 
-    // Optimistisches Update
     setTables((prev) =>
-      prev.map((t) => (t.id === draggingId ? { ...t, gridX: targetX, gridY: targetY } : t))
+      prev.map((t) => (t.id === tableId ? { ...t, gridX: targetX, gridY: targetY } : t))
     );
     setDraggingId(null);
+    setSelectedMoveTableId(null);
 
     try {
       await fetch('/api/tables', {
@@ -365,6 +366,12 @@ export default function AdminTablesPage() {
     } catch {
       fetchTablesAndPrinters();
     }
+  };
+
+  const handleDropOnFloor = async (targetX: number, targetY: number) => {
+    const activeId = draggingId || selectedMoveTableId;
+    if (!activeId) return;
+    await moveTableToCell(activeId, targetX, targetY);
   };
 
   // Gang (Aisle) oder Spalte/Reihe einfügen
@@ -570,7 +577,7 @@ export default function AdminTablesPage() {
             className="h-[38px] rounded-xl border border-dashed border-slate-800 hover:border-slate-600 hover:bg-slate-800/40 flex items-center justify-center text-slate-600 hover:text-slate-300 cursor-pointer transition select-none shrink-0 group text-[11px]"
             title={`Randfeld (${side === 'TOP' ? 'Oben' : 'Unten'}, Spalte ${c}) hinzufügen`}
           >
-            <span className="opacity-0 group-hover:opacity-100 font-bold transition flex items-center gap-0.5">
+            <span className="opacity-50 sm:opacity-0 sm:group-hover:opacity-100 font-bold transition flex items-center gap-0.5">
               <Plus className="w-3.5 h-3.5" />
             </span>
           </div>
@@ -648,7 +655,7 @@ export default function AdminTablesPage() {
             className="w-[38px] rounded-xl border border-dashed border-slate-800 hover:border-slate-600 hover:bg-slate-800/40 flex items-center justify-center text-slate-600 hover:text-slate-300 cursor-pointer transition select-none shrink-0 group text-[11px]"
             title={`Randfeld (${side === 'LEFT' ? 'Links' : 'Rechts'}, Reihe ${r}) hinzufügen`}
           >
-            <span className="opacity-0 group-hover:opacity-100 font-bold transition">
+            <span className="opacity-50 sm:opacity-0 sm:group-hover:opacity-100 font-bold transition">
               <Plus className="w-3.5 h-3.5" />
             </span>
           </div>
@@ -738,11 +745,31 @@ export default function AdminTablesPage() {
       {/* Interaktiver Saalplan (Alleinige Hauptansicht) */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-5 shadow-xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400 font-bold">
-          <span className="flex items-center gap-2">
-            <Move className="w-4 h-4 text-blue-400" />
-            Ziehe Tische auf freie Felder. Klicke auf die <span className="text-blue-400 font-black px-1.5 py-0.5 bg-blue-950/80 rounded border border-blue-800">+</span> Symbole für Gänge oder auf die Randleisten für Türen, Küche, Bar etc.
-          </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTouchMoveMode((v) => !v);
+                setSelectedMoveTableId(null);
+              }}
+              className={`min-h-[42px] px-3.5 py-2 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition active:scale-95 ${
+                touchMoveMode
+                  ? 'bg-amber-500 text-black border-amber-400 shadow-lg'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              }`}
+            >
+              <Move className="w-4 h-4" />
+              <span>{touchMoveMode ? 'Verschiebe-Modus AKTIV' : 'Antippen zum Verschieben'}</span>
+            </button>
+            <span className="text-slate-400 font-medium">
+              {touchMoveMode
+                ? selectedMoveTableId
+                  ? 'Jetzt ein freies Feld antippen, um den markierten Tisch dorthin zu verschieben.'
+                  : 'Tippe zuerst einen Tisch an, danach das gewünschte freie Zielfeld.'
+                : 'Ziehe Tische per Drag & Drop oder schalte den Touch-Verschiebemodus ein.'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <span className="bg-slate-950 px-2.5 py-1 rounded-xl border border-slate-800">
               Tische: <strong className="text-white">{tables.length}</strong>
             </span>
@@ -819,16 +846,19 @@ export default function AdminTablesPage() {
                         {/* Intermediate Column + Insert Handle */}
                         {colNum < floorCols && (
                           <button
+                            type="button"
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
+                              const clampedX = Math.min(Math.max(12, rect.left - 80), window.innerWidth - 240);
+                              const clampedY = Math.min(Math.max(12, rect.bottom + 8), window.innerHeight - 190);
                               setInsertPopup({
                                 type: 'COL',
                                 index: colNum,
-                                posX: rect.left - 10,
-                                posY: rect.bottom + 8,
+                                posX: clampedX,
+                                posY: clampedY,
                               });
                             }}
-                            className="absolute -right-3.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-blue-950 hover:bg-blue-600 border border-blue-700 text-blue-300 hover:text-white flex items-center justify-center text-xs font-black shadow transition active:scale-95 z-20"
+                            className="absolute -right-4 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-blue-950 hover:bg-blue-600 border border-blue-700 text-blue-300 hover:text-white flex items-center justify-center text-sm font-black shadow transition active:scale-95 z-20"
                             title={`Gang oder Spalte nach Spalte ${colNum} einfügen`}
                           >
                             +
@@ -866,16 +896,19 @@ export default function AdminTablesPage() {
                         </div>
                         {rowNum < floorRows && (
                           <button
+                            type="button"
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
+                              const clampedX = Math.min(Math.max(12, rect.right + 8), window.innerWidth - 240);
+                              const clampedY = Math.min(Math.max(12, rect.top - 10), window.innerHeight - 190);
                               setInsertPopup({
                                 type: 'ROW',
                                 index: rowNum,
-                                posX: rect.right + 8,
-                                posY: rect.top - 10,
+                                posX: clampedX,
+                                posY: clampedY,
                               });
                             }}
-                            className="absolute -bottom-3.5 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-blue-950 hover:bg-blue-600 border border-blue-700 text-blue-300 hover:text-white flex items-center justify-center text-xs font-black shadow transition active:scale-95 z-20"
+                            className="absolute -bottom-4 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-blue-950 hover:bg-blue-600 border border-blue-700 text-blue-300 hover:text-white flex items-center justify-center text-sm font-black shadow transition active:scale-95 z-20"
                             title={`Gang oder Reihe nach Reihe ${rowNum} einfügen`}
                           >
                             +
@@ -981,8 +1014,9 @@ export default function AdminTablesPage() {
                                 </span>
                                 {rowNum === 1 && aisleColObj && (
                                   <button
+                                    type="button"
                                     onClick={() => handleDeleteAisle(aisleColObj.id)}
-                                    className="absolute -top-2 bg-rose-900 hover:bg-rose-700 text-white rounded-full p-1 shadow-md opacity-0 group-hover:opacity-100 transition"
+                                    className="absolute -top-2 bg-rose-900 hover:bg-rose-700 text-white rounded-full p-1.5 shadow-md transition"
                                     title="Spalten-Gang löschen"
                                   >
                                     <Trash2 className="w-3 h-3" />
@@ -995,6 +1029,8 @@ export default function AdminTablesPage() {
                           const tableOnCell = tables.find(
                             (t) => (t.gridX || 1) === colNum && (t.gridY || 1) === rowNum
                           );
+                          const isSelectedForMove = Boolean(tableOnCell && selectedMoveTableId === tableOnCell.id);
+                          const isWaitingForTarget = Boolean(draggingId || selectedMoveTableId);
 
                           return (
                             <div
@@ -1002,42 +1038,50 @@ export default function AdminTablesPage() {
                               onDragOver={(e) => e.preventDefault()}
                               onDrop={() => handleDropOnFloor(colNum, rowNum)}
                               onClick={() => {
-                                if (draggingId && !tableOnCell) {
-                                  handleDropOnFloor(colNum, rowNum);
+                                if (isWaitingForTarget && !tableOnCell) {
+                                  void handleDropOnFloor(colNum, rowNum);
                                 }
                               }}
                               className={`w-[90px] relative rounded-2xl border transition flex flex-col items-center justify-center p-2 h-full select-none ${
-                                tableOnCell
+                                isSelectedForMove
+                                  ? 'bg-amber-600/30 border-2 border-amber-400 ring-2 ring-amber-400/50 text-white shadow-lg'
+                                  : tableOnCell
                                   ? tableOnCell.isActive !== false
                                     ? 'bg-blue-950/70 border-blue-600 text-white cursor-grab shadow-md hover:border-blue-400 hover:bg-blue-900/60'
                                     : 'bg-slate-900/60 border-slate-800 text-slate-500 opacity-60'
-                                  : draggingId
-                                  ? 'border-dashed border-blue-500/50 bg-blue-950/20 hover:bg-blue-900/40 cursor-pointer'
+                                  : isWaitingForTarget
+                                  ? 'border-dashed border-amber-400/70 bg-amber-950/20 hover:bg-amber-900/30 cursor-pointer'
                                   : 'border-slate-800/80 bg-slate-950 hover:border-slate-700'
                               }`}
                             >
                               {tableOnCell ? (
                                 <div
-                                  draggable
+                                  draggable={!touchMoveMode}
                                   onDragStart={() => setDraggingId(tableOnCell.id)}
                                   onDragEnd={() => setDraggingId(null)}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleOpenEdit(tableOnCell);
+                                    if (touchMoveMode) {
+                                      setSelectedMoveTableId((prev) =>
+                                        prev === tableOnCell.id ? null : tableOnCell.id
+                                      );
+                                    } else {
+                                      handleOpenEdit(tableOnCell);
+                                    }
                                   }}
-                                  className="w-full text-center space-y-1"
+                                  className="w-full text-center space-y-1 cursor-pointer"
                                 >
                                   <div className="text-[11px] font-mono font-black text-blue-300">
                                     #{tableOnCell.tableNumber}
                                   </div>
                                   <div className="text-xs font-black truncate">{tableOnCell.label}</div>
                                   <div className="text-[9px] text-slate-400 font-mono">
-                                    ({colNum},{rowNum})
+                                    {isSelectedForMove ? 'Ziel tippen' : `(${colNum},${rowNum})`}
                                   </div>
                                 </div>
                               ) : (
-                                <span className="text-[9px] font-mono text-slate-700">
-                                  {colNum},{rowNum}
+                                <span className={`text-[9px] font-mono ${isWaitingForTarget ? 'text-amber-300 font-bold' : 'text-slate-700'}`}>
+                                  {isWaitingForTarget ? 'Hierher' : `${colNum},${rowNum}`}
                                 </span>
                               )}
                             </div>
@@ -1245,34 +1289,40 @@ export default function AdminTablesPage() {
 
       {/* Insert Menu Popup Modal */}
       {insertPopup && (
-        <div
-          className="fixed z-50 bg-slate-900 border border-blue-500/80 rounded-2xl p-2.5 shadow-2xl space-y-1 animate-in zoom-in-95 text-xs"
-          style={{ top: insertPopup.posY, left: insertPopup.posX }}
-        >
-          <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
-            Einfügen nach {insertPopup.type === 'COL' ? `Spalte ${insertPopup.index}` : `Reihe ${insertPopup.index}`}
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setInsertPopup(null)} />
+          <div
+            className="fixed z-50 bg-slate-900 border border-blue-500/80 rounded-2xl p-2.5 shadow-2xl space-y-1.5 text-xs w-[224px]"
+            style={{ top: insertPopup.posY, left: insertPopup.posX }}
+          >
+            <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
+              Einfügen nach {insertPopup.type === 'COL' ? `Spalte ${insertPopup.index}` : `Reihe ${insertPopup.index}`}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleInsertStructure(insertPopup.type, insertPopup.index, true)}
+              className="w-full min-h-[42px] text-left px-3 py-2 rounded-xl bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/60 text-amber-200 font-bold flex items-center gap-2 transition"
+            >
+              <Footprints className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Laufweg / Gang</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleInsertStructure(insertPopup.type, insertPopup.index, false)}
+              className="w-full min-h-[42px] text-left px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-2 transition"
+            >
+              <Plus className="w-4 h-4 text-blue-400 shrink-0" />
+              <span>Leere {insertPopup.type === 'COL' ? 'Spalte' : 'Reihe'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInsertPopup(null)}
+              className="w-full text-center py-1.5 text-[11px] text-slate-400 hover:text-white"
+            >
+              Abbrechen
+            </button>
           </div>
-          <button
-            onClick={() => handleInsertStructure(insertPopup.type, insertPopup.index, true)}
-            className="w-full text-left px-3 py-2 rounded-xl bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/60 text-amber-200 font-bold flex items-center gap-2 transition"
-          >
-            <Footprints className="w-4 h-4 text-amber-400" />
-            <span>Laufweg / Gang einfügen</span>
-          </button>
-          <button
-            onClick={() => handleInsertStructure(insertPopup.type, insertPopup.index, false)}
-            className="w-full text-left px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-2 transition"
-          >
-            <Plus className="w-4 h-4 text-blue-400" />
-            <span>Leere {insertPopup.type === 'COL' ? 'Spalte' : 'Reihe'} einfügen</span>
-          </button>
-          <button
-            onClick={() => setInsertPopup(null)}
-            className="w-full text-center py-1 text-[10px] text-slate-500 hover:text-slate-300"
-          >
-            Abbrechen
-          </button>
-        </div>
+        </>
       )}
 
       {/* Generator Modal */}

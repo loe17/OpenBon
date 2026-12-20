@@ -172,20 +172,20 @@ export async function POST(req: Request) {
     }
 
     if (action === 'CHANGE') {
-      const changeRateCheck = checkRateLimit(`change:${rateLimitKey}`);
-      if (!changeRateCheck.allowed) {
+      const changeLayered = checkLayeredRateLimit(`change:${rateLimitKey}`, 'ADMIN');
+      if (!changeLayered.allowed) {
         return NextResponse.json(
-          { error: `Zu viele Fehlversuche beim PIN-Ändern. Bitte warte ${changeRateCheck.remainingSeconds} Sekunden.` },
+          { error: `Zu viele Fehlversuche beim PIN-Ändern. Bitte warte ${changeLayered.remainingSeconds} Sekunden.` },
           { status: 429 }
         );
       }
 
       const isCurrentValid = await verifyStationPin(pin || '', 'ADMIN');
       if (!isCurrentValid) {
-        registerFailedAttempt(`change:${rateLimitKey}`);
+        registerLayeredFailure(`change:${rateLimitKey}`, 'ADMIN');
         return NextResponse.json({ error: 'Aktueller Admin-PIN ist falsch.' }, { status: 403 });
       }
-      resetRateLimit(`change:${rateLimitKey}`);
+      resetLayeredRateLimit(`change:${rateLimitKey}`, 'ADMIN');
 
       const changed = await setAdminPin(newPin);
       if (changed) {
@@ -203,16 +203,29 @@ export async function POST(req: Request) {
     if (action === 'LOGOUT') {
       const cookieHeader = req.headers.get('cookie') || '';
       const m = cookieHeader.match(/__Host-openbon_session=([^;]+)|openbon_session=([^;]+)/);
-      const token = m?.[1] || m?.[2];
-      if (token) {
-        const { revokeSessionToken } = await import('@/lib/auth-session');
-        await revokeSessionToken(decodeURIComponent(token)).catch(() => null);
+      const authHeader = req.headers.get('authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : '';
+      const rawCookieToken = m?.[1] || m?.[2];
+      const { revokeSessionToken } = await import('@/lib/auth-session');
+
+      if (rawCookieToken) {
+        let decoded = rawCookieToken;
+        try {
+          decoded = decodeURIComponent(rawCookieToken);
+        } catch {}
+        await revokeSessionToken(decoded).catch(() => null);
       }
+      if (bearerToken) {
+        await revokeSessionToken(bearerToken).catch(() => null);
+      }
+
       const res = NextResponse.json({ success: true, message: 'Erfolgreich abgemeldet.' });
       res.cookies.set({
         name: SESSION_COOKIE_NAME,
         value: '',
         httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
         path: '/',
         maxAge: 0,
       });
@@ -220,6 +233,7 @@ export async function POST(req: Request) {
         name: SESSION_LEGACY_COOKIE_NAME,
         value: '',
         httpOnly: true,
+        sameSite: 'lax',
         path: '/',
         maxAge: 0,
       });

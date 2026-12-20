@@ -2,8 +2,7 @@ import { NextResponse } from 'next/server';
 import { logSystemActionSafe } from '@/lib/action-logger';
 import prisma from '@/lib/db';
 import networkSpooler from '@/lib/printer/network-spooler';
-import haService from '@/lib/ha/ha-service';
-import { computeCheckout, findSplit, round2, toCents } from '@/lib/pricing';
+import { computeCheckout, findSplit, toCents, resolveMoneyCents } from '@/lib/pricing';
 import { getOrCreateOpenPeriod } from '@/lib/register-period';
 import { getPaymentLabel } from '@/lib/payment/methods';
 import { generateDigitalReceiptCode, buildReceiptUrl } from '@/lib/digital-receipt';
@@ -53,11 +52,8 @@ interface PayableItemInput {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     // Zod-Validierung: verhindert stillschweigend falsche Betraege durch Type-Cast + Number()-Zwangsumwandlung
@@ -74,9 +70,12 @@ export async function POST(req: Request) {
     const isTraining = config.trainingMode;
 
     const itemsToPay = Array.isArray(body.itemsToPay) ? body.itemsToPay : [];
-    const returnDepositAmount = Number(body.returnDepositAmount ?? 0);
+    const returnDepositCentsInput = resolveMoneyCents(
+      (body as { returnDepositAmountCents?: number }).returnDepositAmountCents,
+      body.returnDepositAmount
+    );
 
-    if (itemsToPay.length === 0 && returnDepositAmount === 0) {
+    if (itemsToPay.length === 0 && returnDepositCentsInput === 0) {
       return NextResponse.json(
         { error: 'Es wurden weder Artikel noch Rückpfand übergeben.' },
         { status: 400 }
@@ -135,13 +134,19 @@ export async function POST(req: Request) {
             { status: 409 }
           );
         }
-        // Legacy-Durchlass fuer nicht verknuepfte Posten (bestehende Flows).
+        // Legacy-Durchlass fuer nicht verknuepfte Posten (sauber ohne 100x-Cent-Bug)
         pricedLines.push({
           orderItemId: item.orderItemId ?? null,
           productName: item.productName,
           quantity,
-          unitPriceCents: toCents(Number((item as any).unitPrice ?? (item as any).unitPriceCents ?? 0)),
-          depositCents: toCents(Number((item as any).deposit ?? (item as any).depositCents ?? 0)),
+          unitPriceCents: resolveMoneyCents(
+            (item as { unitPriceCents?: number }).unitPriceCents,
+            (item as { unitPrice?: number }).unitPrice
+          ),
+          depositCents: resolveMoneyCents(
+            (item as { depositCents?: number }).depositCents,
+            (item as { deposit?: number }).deposit
+          ),
           taxRate: Number(item.taxRate ?? config.taxRateNormal),
         });
         continue;
@@ -185,7 +190,7 @@ export async function POST(req: Request) {
       });
     }
 
-    // 1. Cent-genaue Berechnung (mit Server-Preisen). Pricing-Lib arbeitet in Euro -> Cents/100 als Brücke.
+    // 1. Cent-genaue Berechnung (mit Server-Preisen, *Cents vorrangig).
     const checkout = computeCheckout({
       lines: pricedLines.map((i) => ({
         unitPriceCents: i.unitPriceCents,
@@ -193,15 +198,24 @@ export async function POST(req: Request) {
         quantity: i.quantity,
         taxRate: i.taxRate,
       })),
-      returnDepositCents: toCents(Number(returnDepositAmount || 0)),
-      discountCents: toCents(Number((body as any).discountAmount || 0)),
-      surchargeFixedCents: toCents(Number((body as any).surchargeAmount || 0)),
-      surchargePercent: Number((body as any).surchargePercent || 0),
-      tipCents:
-        (body as any).tipAmountCents !== undefined
-          ? Number((body as any).tipAmountCents)
-          : toCents(Number((body as any).tipAmount || 0)),
-      givenCents: toCents(Number((body as any).givenAmount || 0)),
+      returnDepositCents: returnDepositCentsInput,
+      discountCents: resolveMoneyCents(
+        (body as { discountAmountCents?: number }).discountAmountCents,
+        (body as { discountAmount?: number }).discountAmount
+      ),
+      surchargeFixedCents: resolveMoneyCents(
+        (body as { surchargeAmountCents?: number }).surchargeAmountCents,
+        (body as { surchargeAmount?: number }).surchargeAmount
+      ),
+      surchargePercent: Number((body as { surchargePercent?: number }).surchargePercent || 0),
+      tipCents: resolveMoneyCents(
+        (body as { tipAmountCents?: number }).tipAmountCents,
+        (body as { tipAmount?: number }).tipAmount
+      ),
+      givenCents: resolveMoneyCents(
+        (body as { givenAmountCents?: number }).givenAmountCents,
+        (body as { givenAmount?: number }).givenAmount
+      ),
     });
 
     // Finde oder ermittle Kellner-Profil fuer Trinkgeld-Aufteilung
@@ -292,6 +306,11 @@ export async function POST(req: Request) {
             `Position "${item.productName}" wurde zwischenzeitlich geloescht. Zahlung abgebrochen.`
           );
         }
+        if (orderItem.isCancelled) {
+          throw new Error(
+            `Position "${orderItem.productName}" wurde bereits storniert und kann nicht kassiert werden.`
+          );
+        }
         const open = orderItem.quantity - orderItem.paidQuantity;
         if (item.quantityToPay > open) {
           throw new Error(
@@ -352,6 +371,30 @@ export async function POST(req: Request) {
         include: { table: true, items: true },
       });
 
+      // Tisch-Freigabe atomar in derselben Transaktion (verhindert Race Condition mit neuen Bestellungen!)
+      let tableFreed = false;
+      if (validTableId) {
+        const openOrders = await tx.order.findMany({
+          where: { tableId: validTableId, status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] } },
+          include: { items: { where: { isCancelled: false } } },
+        });
+        const remaining = openOrders.reduce(
+          (sum, o) => sum + o.items.reduce((s, i) => s + Math.max(0, i.quantity - i.paidQuantity), 0),
+          0
+        );
+        if (remaining === 0) {
+          await tx.order.updateMany({
+            where: { id: { in: openOrders.map((o) => o.id) } },
+            data: { status: 'COMPLETED' },
+          });
+          await tx.diningTable.update({
+            where: { id: validTableId },
+            data: { status: 'FREE', activeWaiterName: null },
+          });
+          tableFreed = true;
+        }
+      }
+
       if (idempotencyKey) {
         await tx.idempotencyKey.create({
           data: {
@@ -360,10 +403,10 @@ export async function POST(req: Request) {
             statusCode: 200,
             responseJson: JSON.stringify(createdPayment),
           },
-        }).catch(() => {});
+        });
       }
 
-      return createdPayment;
+      return { createdPayment, tableFreed };
     });
 
     if ('isReplay' in paymentResult && paymentResult.isReplay) {
@@ -373,33 +416,13 @@ export async function POST(req: Request) {
       });
     }
 
-    const payment = paymentResult as any;
+    const { createdPayment: payment, tableFreed } = paymentResult as {
+      createdPayment: any;
+      tableFreed: boolean;
+    };
 
-    // 3. Tisch freigeben, wenn nichts mehr offen ist
-    if (body.tableId) {
-      const openOrders = await prisma.order.findMany({
-        where: { tableId: body.tableId, status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] } },
-        include: { items: { where: { isCancelled: false } } },
-      });
-
-      const remaining = openOrders.reduce(
-        (sum, o) => sum + o.items.reduce((s, i) => s + Math.max(0, i.quantity - i.paidQuantity), 0),
-        0
-      );
-
-      if (remaining === 0) {
-        await prisma.order.updateMany({
-          where: { tableId: body.tableId, status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] } },
-          data: { status: 'COMPLETED' },
-        });
-        await prisma.diningTable.update({
-          where: { id: body.tableId },
-          data: { status: 'FREE', activeWaiterName: null },
-        });
-        if (global.io) {
-          global.io.emit('table:updated', { tableId: body.tableId, status: 'FREE' });
-        }
-      }
+    if (tableFreed && validTableId && global.io) {
+      global.io.emit('table:updated', { tableId: validTableId, status: 'FREE' });
     }
 
     // 4. Kassenladen-Impuls bei Bargeld
@@ -485,8 +508,6 @@ export async function POST(req: Request) {
           .map((i) => ({ productId: prodMap.get(i.orderItemId!)!, quantity: i.quantityToPay }))
       );
     }
-
-    await haService.logMutation('PAYMENT', payment.id, 'INSERT', payment);
 
     if (global.io) {
       global.io.emit('payment:completed', payment);

@@ -1,19 +1,23 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/db';
-import { pushMenuToWebhosting } from '@/lib/webhosting-push';
+import { pushMenuToWebhosting, isExternalBridgeUrl } from '@/lib/webhosting-push';
+import { requireApiAuth } from '@/lib/api-guard';
 
 export async function POST(req: Request) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, any>;
     const config = await prisma.eventConfig.findFirst();
 
     const baseUrl = (body.baseUrl || config?.baseUrl || '').trim().replace(/\/+$/, '');
-    const syncToken = (body.syncToken || (config as any)?.webhostingSyncToken || '').trim();
+    const syncToken = (body.syncToken || config?.webhostingSyncToken || '').trim();
     const eventName = (body.eventName || config?.name || 'Vereinsfest').trim();
 
-    if (!baseUrl) {
+    if (!baseUrl || !isExternalBridgeUrl(baseUrl)) {
       return NextResponse.json(
-        { error: 'Bitte trage zuerst die Öffentliche Basis-URL (z. B. https://bon.mein-verein.de) in den Einstellungen ein.' },
+        { error: 'Bitte trage zuerst eine gültige öffentliche Webhosting-URL (z. B. https://bon.mein-verein.de) ein.' },
         { status: 400 }
       );
     }

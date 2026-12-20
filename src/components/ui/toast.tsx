@@ -35,7 +35,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       const id = Math.random().toString(36).substring(2, 9);
       const newToast: ToastItem = { id, message, type, title, duration };
 
-      setToasts((prev) => [...prev.slice(-4), newToast]); // Maximal 5 Toasts gleichzeitig
+      setToasts((prev) => [...prev.slice(-3), newToast]);
 
       if (duration > 0) {
         setTimeout(() => {
@@ -54,36 +54,39 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ showToast, success, warning, error, info }}>
       {children}
-      {/* Toast Overlay Container */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-md w-full pointer-events-none p-2">
+      {/* Toast Overlay Container über allen Modals (z-[110]) & responsive ab 360px */}
+      <div className="fixed bottom-3 left-3 right-3 sm:left-auto sm:right-4 sm:bottom-4 sm:max-w-md z-[110] flex flex-col gap-2 pointer-events-none safe-bottom print:hidden">
         {toasts.map((t) => {
           let bg = 'bg-slate-900 border-slate-700 text-slate-100';
-          let icon = <Info className="w-5 h-5 text-blue-400 shrink-0" />;
+          let icon = <Info className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />;
 
           if (t.type === 'success') {
-            bg = 'bg-emerald-950/90 border-emerald-700 text-emerald-100';
-            icon = <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0" />;
+            bg = 'bg-emerald-950/95 border-emerald-700 text-emerald-100';
+            icon = <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />;
           } else if (t.type === 'warning') {
-            bg = 'bg-amber-950/90 border-amber-700 text-amber-100';
-            icon = <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />;
+            bg = 'bg-amber-950/95 border-amber-700 text-amber-100';
+            icon = <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />;
           } else if (t.type === 'error') {
-            bg = 'bg-rose-950/90 border-rose-700 text-rose-100';
-            icon = <XCircle className="w-5 h-5 text-rose-400 shrink-0" />;
+            bg = 'bg-rose-950/95 border-rose-700 text-rose-100';
+            icon = <XCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />;
           }
 
           return (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border shadow-2xl backdrop-blur transition-all duration-300 animate-in slide-in-from-bottom-5 ${bg}`}
+              role="alert"
+              className={`pointer-events-auto flex items-start gap-2.5 p-3.5 rounded-2xl border shadow-2xl backdrop-blur transition-all duration-200 animate-in slide-in-from-bottom-4 ${bg}`}
             >
               {icon}
-              <div className="flex-1 text-sm">
-                {t.title && <div className="font-bold text-base mb-0.5">{t.title}</div>}
-                <div className="leading-snug">{t.message}</div>
+              <div className="flex-1 min-w-0 text-sm">
+                {t.title && <div className="font-bold text-sm sm:text-base mb-0.5">{t.title}</div>}
+                <div className="leading-snug break-words">{t.message}</div>
               </div>
               <button
+                type="button"
                 onClick={() => removeToast(t.id)}
-                className="p-1 rounded-lg hover:bg-white/10 text-white/60 hover:text-white transition"
+                className="w-9 h-9 -mr-1 -mt-1 flex items-center justify-center rounded-xl hover:bg-white/10 opacity-75 hover:opacity-100 transition shrink-0"
+                aria-label="Meldung schließen"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -98,7 +101,6 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 export function useToast() {
   const ctx = useContext(ToastContext);
   if (!ctx) {
-    // Fallback wenn außerhalb Provider
     return {
       showToast: (m: string) => console.log(m),
       success: (m: string) => console.log(m),

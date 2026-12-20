@@ -2,8 +2,6 @@ import type { PaymentProviderAdapter, PaymentProviderType, ProviderConfiguration
 import { SumUpAdapter } from './sumup';
 import { VrPayMeAdapter } from './vr-payme';
 import { SparkasseSposAdapter } from './sparkasse-spos';
-import { ZettleAdapter } from './zettle';
-import { StripeTerminalAdapter } from './stripe-terminal';
 import { ZvtAdapter } from './zvt';
 
 export class PaymentAdapterRegistry {
@@ -11,8 +9,6 @@ export class PaymentAdapterRegistry {
     ['SUMUP', new SumUpAdapter()],
     ['VR_PAYME', new VrPayMeAdapter()],
     ['SPARKASSE_SPOS', new SparkasseSposAdapter()],
-    ['ZETTLE', new ZettleAdapter()],
-    ['STRIPE', new StripeTerminalAdapter()],
     ['ZVT', new ZvtAdapter()],
   ]);
 
@@ -21,10 +17,14 @@ export class PaymentAdapterRegistry {
     if (this.adapters.has(normalized)) {
       return this.adapters.get(normalized);
     }
-    // Mapping von Legacy-Identifiern
-    if (normalized === 'VRPAY' as any) return this.adapters.get('VR_PAYME');
-    if (normalized === 'SPARKASSE' as any || normalized === 'SPOS' as any) return this.adapters.get('SPARKASSE_SPOS');
-    if (normalized === 'TERMINAL' as any) return this.adapters.get('ZVT');
+    if (normalized === ('VRPAY' as PaymentProviderType)) return this.adapters.get('VR_PAYME');
+    if (
+      normalized === ('SPARKASSE' as PaymentProviderType) ||
+      normalized === ('SPOS' as PaymentProviderType)
+    ) {
+      return this.adapters.get('SPARKASSE_SPOS');
+    }
+    if (normalized === ('TERMINAL' as PaymentProviderType)) return this.adapters.get('ZVT');
 
     return undefined;
   }

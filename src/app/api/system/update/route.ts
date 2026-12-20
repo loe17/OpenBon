@@ -501,6 +501,14 @@ export async function POST(req: Request) {
     }
 
     if (action === 'INSTALL_UPDATE') {
+      const g = globalThis as typeof globalThis & { __openbonUpdateInProgress?: boolean };
+      if (g.__openbonUpdateInProgress) {
+        return NextResponse.json(
+          { error: 'Ein System-Update läuft bereits. Bitte warten Sie bis zum Abschluss.' },
+          { status: 409 }
+        );
+      }
+      g.__openbonUpdateInProgress = true;
       const logs: string[] = [];
       const startTime = Date.now();
       // M6.1: Ziel hart validieren - frueher ungeprueft in Shell-Templates
@@ -508,12 +516,14 @@ export async function POST(req: Request) {
       const rawTarget = typeof targetVersion === 'string' ? targetVersion.trim() : '';
       const target = rawTarget || 'master';
       if (!SAFE_GIT_REF_RE.test(target)) {
+        g.__openbonUpdateInProgress = false;
         return NextResponse.json(
           { error: 'Ungültiger Zielname für das Update (erlaubt sind einfache Tag-/Branch-Namen).' },
           { status: 400 }
         );
       }
       if (targetType !== undefined && targetType !== null && !['TAG', 'BRANCH'].includes(String(targetType))) {
+        g.__openbonUpdateInProgress = false;
         return NextResponse.json(
           { error: 'Ungültiger targetType (erlaubt: TAG oder BRANCH).' },
           { status: 400 }
@@ -549,7 +559,7 @@ export async function POST(req: Request) {
       try {
         logs.push('[0/4] Erstelle Sicherheits-Backup vor dem Update...');
         try {
-          const { createDatabaseBackup } = require('@/lib/backup-scheduler');
+          const { createDatabaseBackup } = await import('@/lib/backup-scheduler');
           const backupPath = await createDatabaseBackup();
           if (backupPath) {
             logs.push(`[BACKUP] Sicherheits-Snapshot erstellt: ${backupPath}`);
@@ -609,7 +619,8 @@ export async function POST(req: Request) {
         logs.push('[3/4] Aktualisiere Datenbankschema (prisma db push)...');
         const pathMod = await import('path');
         const fsMod = await import('fs');
-        const absDbFile = pathMod.resolve(projectRoot, 'prisma', 'dev.db');
+        const { resolveDbFile } = await import('@/lib/db');
+        const absDbFile = resolveDbFile();
         const effectiveDbUrl = `file:${absDbFile.replace(/\\/g, '/')}`;
         const pushEnv = {
           cwd: projectRoot,
@@ -725,6 +736,8 @@ export async function POST(req: Request) {
 
         logs.push(`[FEHLER]: ${details || String(updateErr)}`);
         return NextResponse.json({ success: false, error: errObj.message || String(updateErr), logs: logs.join('\n\n') }, { status: 500 });
+      } finally {
+        g.__openbonUpdateInProgress = false;
       }
     }
 

@@ -3,16 +3,16 @@ import crypto from 'crypto';
 // Gehärtet: Salt aus ENV (FISCAL_SALT, mind. 16 Zeichen), sonst DB-Secret, sonst Fehler.
 // Der fest verdrahtete Default ist entfernt – ohne Secret keine Signatur.
 function getFiscalSalt(): string {
-  const env = process.env.FISCAL_SALT?.trim();
+  const env = process.env.FISCAL_SALT?.trim() || process.env.RECEIPT_SIGNING_SECRET?.trim();
   if (env && env.length >= 16) return env;
+  const rtReceipt = String((globalThis as unknown as Record<string, unknown>).__OPENBON_RECEIPT_SECRET__ || '').trim();
+  if (rtReceipt.length >= 16) return `FISCAL-${rtReceipt}`;
   const rt = String((globalThis as unknown as Record<string, unknown>).__OPENBON_JWT_SECRET__ || '').trim();
   if (rt.length >= 16) return `FISCAL-${rt}`;
-  // Test-Fallback (nur Vitest), damit isolierte Krypto-Tests ohne ENV laufen.
-  // Produktion wirft weiterhin hart (fail-closed).
   if (process.env.VITEST || process.env.NODE_ENV === 'test') {
     return 'OPENBON-TEST-FISCAL-SALT-MIN-16-CHARS';
   }
-  throw new Error('[FISCAL] Kein FISCAL_SALT konfiguriert. Bitte FISCAL_SALT (min. 16 Zeichen) setzen.');
+  throw new Error('[FISCAL] Kein Signaturschluessel konfiguriert (RECEIPT_SIGNING_SECRET / FISCAL_SALT).');
 }
 
 export const TSE_HINWEIS =

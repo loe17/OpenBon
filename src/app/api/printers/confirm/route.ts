@@ -11,9 +11,6 @@ import { logSystemActionSafe } from '@/lib/action-logger';
 export async function POST(req: Request) {
   const auth = await requireApiAuth(req);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     const body = await req.json().catch(() => ({}));

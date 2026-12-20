@@ -2,23 +2,14 @@ import { NextResponse } from 'next/server';
 import { logSystemActionSafe } from '@/lib/action-logger';
 import prisma from '@/lib/db';
 import TicketSplitter from '@/lib/printer/ticket-splitter';
-import haService from '@/lib/ha/ha-service';
-import { round2, toCents } from '@/lib/pricing';
+import { computeTaxBreakdown } from '@/lib/pricing';
 import { VOID_REASONS } from '@/types/domain';
 import { requireApiAuth } from '@/lib/api-guard';
 import { verifyPinHash } from '@/lib/auth-pin';
 import { cancelDelayedPrint, isDelayedPrintPending } from '@/lib/order-delay-manager';
 
-/**
- * Spec 6.4: Storno- & Korrektur-Workflow nach dem Abschicken.
- *
- * - Wenn innerhalb des Storno-Zeitfensters (Bestellverzögerung): Bedienung kann direkt stornieren (kein Bon-Druck erfolgt).
- * - Nach Ablauf des Zeitfensters: Admin-Rechte oder Admin-PIN erforderlich mit Storno-Bon-Druck.
- * - Pflicht-Stornogrund
- * - Optionale Kennzeichnung als "Nicht bezahlt" (Freiverzehr / Schwund)
- */
 export async function POST(req: Request, { params }: { params: { id: string } }) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
   if (!auth.ok) return auth.response;
   const { checkSimpleRateLimit, registerSimpleAttempt, getClientKey } = await import('@/lib/rate-limiter');
   const rlKey = getClientKey(req, `void:${auth.session.waiterName || auth.session.role}`);
@@ -29,9 +20,6 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       { status: 429 }
     );
   }
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     const body = (await req.json()) as {
@@ -78,6 +66,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         }
       }
       if (!pinValid) {
+        // Fehlversuch konsequent im Rate-Limiter zaehlen (schliesst PIN-Brute-Force-Orakel!)
+        registerSimpleAttempt(rlKey, 10 * 60 * 1000);
         return NextResponse.json(
           { error: 'Diese Aktion erfordert die Rolle ADMIN oder eine gültige Admin-PIN (Storno-Zeitfenster abgelaufen).' },
           { status: 403 }
@@ -93,44 +83,44 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       );
     }
 
-    const targetItems = order.items.filter((i) => {
-      if (i.isCancelled) return false;
-      if (body.itemIds && body.itemIds.length > 0) return body.itemIds.includes(i.id);
-      return true;
-    });
-
-    if (targetItems.length === 0) {
-      return NextResponse.json({ error: 'Keine stornierbaren Positionen gefunden.' }, { status: 400 });
-    }
-
-    // Bereits bezahlte Positionen duerfen innerhalb des Storno-Zeitfensters mit automatischer Bar-Erstattung storniert werden
-    const alreadyPaid = targetItems.filter((i) => i.paidQuantity > 0);
-    let refundGrossCents = 0;
-    if (alreadyPaid.length > 0) {
-      if (!isWithinDelayWindow && auth.session.role !== 'ADMIN') {
-        return NextResponse.json(
-          {
-            error:
-              'Bereits kassierte Positionen können nach Ablauf des Storno-Zeitfensters nicht mehr storniert werden.',
-            paidItems: alreadyPaid.map((i) => i.productName),
-          },
-          { status: 409 }
-        );
-      }
-
-      for (const item of alreadyPaid) {
-        const qty = Math.min(item.paidQuantity, item.quantity);
-        refundGrossCents += (item.unitPriceCents + (item.depositCents || 0)) * qty;
-      }
-    }
-
-    const cancelledBy = body.cancelledBy || 'Leitung';
+    const cancelledBy = body.cancelledBy || auth.session.waiterName || auth.session.role || 'Leitung';
     const now = new Date();
 
-    // 3. Positionen stornieren, Gegenbuchung erfassen und Bestand zurueckbuchen
-    let refundPaymentId: string | null = null;
-    await prisma.$transaction(async (tx) => {
-      for (const item of targetItems) {
+    // 3. Positionen atomar innerhalb der Transaktion pruefen, stornieren, erstatten & Bestand zurueckbuchen
+    const txOut = await prisma.$transaction(async (tx) => {
+      const freshOrder = await tx.order.findUnique({
+        where: { id: params.id },
+        include: { items: true, table: true },
+      });
+      if (!freshOrder) {
+        return { error: 'Bestellung nicht gefunden', status: 404 as const };
+      }
+      const freshTargetItems = freshOrder.items.filter((i) => {
+        if (i.isCancelled) return false;
+        if (body.itemIds && body.itemIds.length > 0) return body.itemIds.includes(i.id);
+        return true;
+      });
+      if (freshTargetItems.length === 0) {
+        return { error: 'Keine stornierbaren Positionen gefunden (bereits storniert).', status: 409 as const };
+      }
+
+      const freshAlreadyPaid = freshTargetItems.filter((i) => i.paidQuantity > 0);
+      if (freshAlreadyPaid.length > 0 && !isWithinDelayWindow && auth.session.role !== 'ADMIN') {
+        return {
+          error:
+            'Bereits kassierte Positionen können nach Ablauf des Storno-Zeitfensters nicht mehr storniert werden.',
+          status: 409 as const,
+          paidItems: freshAlreadyPaid.map((i) => i.productName),
+        };
+      }
+
+      let txRefundGrossCents = 0;
+      for (const item of freshAlreadyPaid) {
+        const qty = Math.min(item.paidQuantity, item.quantity);
+        txRefundGrossCents += (item.unitPriceCents + (item.depositCents || 0)) * qty;
+      }
+
+      for (const item of freshTargetItems) {
         await tx.orderItem.update({
           where: { id: item.id },
           data: {
@@ -138,23 +128,22 @@ export async function POST(req: Request, { params }: { params: { id: string } })
             cancellationReason: reason,
             cancelledBy,
             cancelledAt: now,
-            paidQuantity: Math.max(0, item.paidQuantity - item.quantity),
+            paidQuantity: 0,
             kdsStatus: 'COMPLETED',
             kdsCompletedAt: now,
           },
         });
 
-        // Bestand sauber auf StockItem zurückbuchen
+        // Bestand sauber auf StockItem UND Product.stockQuantity zurueckbuchen
         const product = await tx.product.findUnique({
           where: { id: item.productId },
           include: { stockItem: true },
         });
-        if (product?.stockItem) {
+        if (product?.stockItem && !freshOrder.isTraining) {
           const updatedStock = await tx.stockItem.update({
             where: { id: product.stockItem.id },
             data: { currentQuantity: { increment: item.quantity } },
           });
-
           if (updatedStock.currentQuantity > 0) {
             await tx.product.update({
               where: { id: product.id },
@@ -165,15 +154,23 @@ export async function POST(req: Request, { params }: { params: { id: string } })
             });
           }
         }
+        if (product?.trackStock && !freshOrder.isTraining) {
+          await tx.product.update({
+            where: { id: product.id },
+            data: {
+              stockQuantity: { increment: item.quantity },
+              isSoldOut: false,
+            },
+          });
+        }
       }
 
-      // Automatische Bar-Erstattung (CASH_REFUND) fuer bereits kassierte Positionen
-      if (refundGrossCents > 0) {
+      let txRefundPaymentId: string | null = null;
+      if (txRefundGrossCents > 0) {
         const originalPayment = await tx.payment.findFirst({
-          where: { orderId: order.id, isCancelled: false, isRefund: false },
+          where: { orderId: freshOrder.id, isCancelled: false, isRefund: false },
           orderBy: { createdAt: 'desc' },
         });
-
         const currentConfig = await tx.eventConfig.update({
           where: { id: 'default' },
           data: { invoiceSequence: { increment: 1 } },
@@ -181,27 +178,46 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         const seq = currentConfig.invoiceSequence - 1;
         const invNum = `ERSTATTUNG-${now.getFullYear()}-${String(seq).padStart(5, '0')}`;
 
+        // Exakte Steueraufteilung nach tatsaechlichen Artikel-Steuersaetzen (7% / 19% / 0%)
+        const refundBreakdown = computeTaxBreakdown(
+          freshAlreadyPaid.map((i) => ({
+            unitPriceCents: i.unitPriceCents,
+            depositCents: i.depositCents || 0,
+            quantity: Math.min(i.paidQuantity, i.quantity),
+            taxRate: i.taxRate,
+          }))
+        );
+        const s19 = refundBreakdown.splits.find((s) => s.rate === 19);
+        const s7 = refundBreakdown.splits.find((s) => s.rate === 7);
+        const s0 = refundBreakdown.splits.find((s) => s.rate === 0);
+
         const refund = await tx.payment.create({
           data: {
             invoiceNumber: invNum,
-            tableId: order.tableId,
-            orderId: order.id,
+            tableId: freshOrder.tableId,
+            orderId: freshOrder.id,
             periodId: originalPayment?.periodId ?? null,
-            waiterName: order.waiterName,
-            totalGrossCents: -refundGrossCents,
-            totalNetCents: -Math.round(refundGrossCents / 1.19),
-            totalTaxCents: -(refundGrossCents - Math.round(refundGrossCents / 1.19)),
+            waiterName: freshOrder.waiterName,
+            totalGrossCents: -txRefundGrossCents,
+            totalNetCents: -refundBreakdown.netCents,
+            totalTaxCents: -refundBreakdown.taxCents,
+            taxBase19Cents: -(s19?.baseCents ?? 0),
+            taxAmount19Cents: -(s19?.taxCents ?? 0),
+            taxBase7Cents: -(s7?.baseCents ?? 0),
+            taxAmount7Cents: -(s7?.taxCents ?? 0),
+            taxBase0Cents: -(s0?.baseCents ?? 0),
             paymentMethod: 'CASH_REFUND',
+            isTraining: freshOrder.isTraining,
             isRefund: true,
             refundOfPaymentId: originalPayment?.id || null,
             refundReason: reason,
             refundedBy: cancelledBy,
             nonPaidReason: `Storno nach Zahlung: ${reason}`,
             items: {
-              create: alreadyPaid.map((i) => ({
+              create: freshAlreadyPaid.map((i) => ({
                 orderItemId: i.id,
                 productName: `STORNO: ${i.productName}`,
-                quantity: i.quantity,
+                quantity: Math.min(i.paidQuantity, i.quantity),
                 unitPriceCents: -i.unitPriceCents,
                 depositCents: -(i.depositCents || 0),
                 taxRate: i.taxRate,
@@ -209,34 +225,51 @@ export async function POST(req: Request, { params }: { params: { id: string } })
             },
           },
         });
-        refundPaymentId = refund.id;
+        txRefundPaymentId = refund.id;
       }
 
-      // Wenn alle Positionen storniert sind, gilt die Bestellung als storniert
       const remaining = await tx.orderItem.count({
-        where: { orderId: order.id, isCancelled: false },
+        where: { orderId: freshOrder.id, isCancelled: false },
       });
       if (remaining === 0) {
         await tx.order.update({
-          where: { id: order.id },
+          where: { id: freshOrder.id },
           data: { status: 'CANCELLED' },
         });
-        if (order.tableId) {
+        if (freshOrder.tableId) {
           const openOnTable = await tx.orderItem.count({
             where: {
               isCancelled: false,
-              order: { tableId: order.tableId, status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] } },
+              order: {
+                tableId: freshOrder.tableId,
+                status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] },
+              },
             },
           });
           if (openOnTable === 0) {
             await tx.diningTable.update({
-              where: { id: order.tableId },
+              where: { id: freshOrder.tableId },
               data: { status: 'FREE', activeWaiterName: null },
             });
           }
         }
       }
+
+      return {
+        targetItems: freshTargetItems,
+        refundGrossCents: txRefundGrossCents,
+        refundPaymentId: txRefundPaymentId,
+      };
     });
+
+    if ('error' in txOut) {
+      return NextResponse.json(
+        { error: txOut.error, ...('paidItems' in txOut ? { paidItems: txOut.paidItems } : {}) },
+        { status: txOut.status }
+      );
+    }
+
+    const { targetItems, refundGrossCents, refundPaymentId } = txOut;
 
     // 4. Storno-Bon in der Kueche / am Ausschank drucken
     // WICHTIG: Wenn die Bestellung innerhalb des Storno-Zeitfensters storniert wurde,
@@ -313,8 +346,6 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       });
       unpaidPaymentId = unpaid.id;
     }
-
-    await haService.logMutation('ORDER', order.id, 'UPDATE', { id: order.id, voidedItems: targetItems.length });
 
     if (global.io) {
       global.io.emit('order:voided', {

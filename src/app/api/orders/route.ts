@@ -3,8 +3,7 @@ import { logSystemActionSafe } from '@/lib/action-logger';
 import prisma from '@/lib/db';
 import TicketSplitter from '@/lib/printer/ticket-splitter';
 import { scheduleDelayedPrint, getOrderDelayInfo } from '@/lib/order-delay-manager';
-import haService from '@/lib/ha/ha-service';
-import { getEffectiveProductPrice, toCents } from '@/lib/pricing';
+import { getEffectiveProductPrice } from '@/lib/pricing';
 import { checkAndTriggerLowStockAlert } from '@/lib/low-stock-notifier';
 import { validateBody, CreateOrderSchema } from '@/lib/validations/schemas';
 import { requireApiAuth } from '@/lib/api-guard';
@@ -110,11 +109,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     const validation = await validateBody(req, CreateOrderSchema);
@@ -138,19 +134,9 @@ export async function POST(req: Request) {
 
     const now = new Date();
 
-    // 1. Produkte laden (Preise, Varianten, Optionen, StockItem)
-    const productIds = ((body.items || []) as { productId: string }[]).map((i) => i.productId);
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds } },
-      include: {
-        stockItem: true,
-        variants: true,
-        options: true,
-      },
-    });
-    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productIds = Array.from(new Set(((body.items || []) as { productId: string }[]).map((i) => i.productId)));
 
-    // 2. Transaktionale Ausführung (Sequenzen, Idempotenz, Bestandsabzug, Order, Table)
+    // 2. Transaktionale Ausführung (Sequenzen, Idempotenz, atomarer Bestandsabzug, Order, Table)
     const result = await prisma.$transaction(async (tx) => {
       // 0. Idempotenz-Prüfung innerhalb der Transaktion
       if (idempotencyKey) {
@@ -161,6 +147,16 @@ export async function POST(req: Request) {
           return { isReplay: true, response: JSON.parse(existing.responseJson), statusCode: existing.statusCode };
         }
       }
+
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: {
+          stockItem: true,
+          variants: true,
+          options: true,
+        },
+      });
+      const productMap = new Map(products.map((p) => [p.id, p]));
 
       // EventConfig laden & Sequenzen atomar hochzählen
       const config = await tx.eventConfig.findUnique({ where: { id: 'default' } });
@@ -260,15 +256,18 @@ export async function POST(req: Request) {
           kdsStatus: 'PENDING',
         });
 
-        // Einmaliger, sauberer Bestandsabzug auf StockItem
+        // Atomarer Bestandsabzug innerhalb der Transaktion (verhindert TOCTOU-Race)
         if (prod.stockItem && !isTraining) {
-          const newQty = Math.max(0, prod.stockItem.currentQuantity - item.quantity);
-          await tx.stockItem.update({
+          const freshStock = await tx.stockItem.findUnique({ where: { id: prod.stockItem.id } });
+          if (freshStock && freshStock.currentQuantity < item.quantity) {
+            throw new Error(`Artikel "${prod.name}" ist leider ausverkauft oder nicht mehr ausreichend verfügbar!`);
+          }
+          const updatedStock = await tx.stockItem.update({
             where: { id: prod.stockItem.id },
-            data: { currentQuantity: newQty },
+            data: { currentQuantity: { decrement: item.quantity } },
           });
 
-          if (newQty === 0 && prod.stockItem.isAutoDeactivate) {
+          if (updatedStock.currentQuantity <= 0 && prod.stockItem.isAutoDeactivate) {
             await tx.product.update({
               where: { id: prod.id },
               data: { status: 'INACTIVE', isSoldOut: true },
@@ -277,12 +276,13 @@ export async function POST(req: Request) {
         }
 
         if (prod.trackStock && !isTraining) {
-          const newStockQty = Math.max(0, (prod.stockQuantity ?? 0) - item.quantity);
+          const freshProd = await tx.product.findUnique({ where: { id: prod.id }, select: { stockQuantity: true } });
+          const nextStockQty = Math.max(0, (freshProd?.stockQuantity ?? 0) - item.quantity);
           await tx.product.update({
             where: { id: prod.id },
             data: {
-              stockQuantity: newStockQty,
-              isSoldOut: newStockQty === 0 ? true : prod.isSoldOut,
+              stockQuantity: nextStockQty,
+              isSoldOut: nextStockQty === 0 ? true : prod.isSoldOut,
             },
           });
         }
@@ -418,10 +418,7 @@ export async function POST(req: Request) {
     }
   }
 
-    // 5. HA Replikations-Log
-    await haService.logMutation('ORDER', order.id, 'INSERT', order);
-
-    // 6. WebSocket Events
+    // 5. WebSocket Events
     if (global.io) {
       global.io.emit('order:new', order);
       global.io.emit('stock:updated');

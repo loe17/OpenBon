@@ -8,7 +8,7 @@
 export interface DeepLinkContext {
   /** Zahlbetrag in Euro, z. B. 12.5 */
   amount: number;
-  /** Beschreibung, z. B. "OrderBon Tisch 14" */
+  /** Beschreibung, z. B. "OpenBon Tisch 14" */
   title: string;
   /** Interne Zahlungs-/Bestell-Referenz fuer den Callback */
   referenceId: string;
@@ -47,8 +47,8 @@ export function formatDeepLinkAmount(amount: number): string {
  *
  * `URLSearchParams` kodiert Leerzeichen als "+" (application/x-www-form-urlencoded).
  * Die Custom-URI-Schemes der Zahl-Apps interpretieren "+" jedoch nicht zuverlässig
- * als Leerzeichen – ein Titel wie "OrderBon Tisch 14" käme dort als
- * "OrderBon+Tisch+14" an. Deshalb wird durchgängig %20 verwendet.
+ * als Leerzeichen – ein Titel wie "OpenBon Tisch 14" käme dort als
+ * "OpenBon+Tisch+14" an. Deshalb wird durchgängig %20 verwendet.
  */
 export function encodeQuery(params: Record<string, string>): string {
   return Object.entries(params)
@@ -76,45 +76,62 @@ export function buildCallbackUrl(
   return `${normalized}/waiter/payment/callback?${encodeQuery(params)}`;
 }
 
-/** Spec 4.1: sumupaffiliate://pay/v0.1 */
+/** Spec 4.1: sumupmerchant://pay/1.0 */
 export function buildSumUpDeepLink(ctx: DeepLinkContext, config: SumUpConfig): string {
+  const successCb = buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'sumup', 'success', ctx.callbackSignature);
+  const failCb = buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'sumup', 'failed', ctx.callbackSignature);
+  const affiliateKey = config.affiliateKey ?? config.merchantCode ?? '';
   const params = encodeQuery({
-    'affiliate-key': config.affiliateKey ?? '',
-    'app-id': config.affiliateKey ?? '',
+    'affiliate-key': affiliateKey,
+    'app-id': affiliateKey,
     total: formatDeepLinkAmount(ctx.amount),
     amount: formatDeepLinkAmount(ctx.amount),
     currency: ctx.currency ?? 'EUR',
     title: ctx.title,
     'foreign-tx-id': ctx.referenceId,
-    callback: buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'sumup', 'success', ctx.callbackSignature),
+    callback: successCb,
+    callbacksuccess: successCb,
+    callbackfail: failCb,
   });
-  return `sumupaffiliate://pay/v0.1?${params}`;
+  return `sumupmerchant://pay/1.0?${params}`;
 }
 
-/** Spec 4.2: vrpayme://pay */
+/** Spec 4.2: vrpayme://payment */
 export function buildVrPayDeepLink(ctx: DeepLinkContext, config: VrPayConfig): string {
+  const successCb = buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'vrpay', 'success', ctx.callbackSignature);
+  const failCb = buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'vrpay', 'failed', ctx.callbackSignature);
+  const amountCents = String(Math.round(ctx.amount * 100));
   const params = encodeQuery({
-    amount: formatDeepLinkAmount(ctx.amount),
-    currency: ctx.currency ?? 'EUR',
     terminalId: config.terminalId ?? '',
+    amount: amountCents,
+    amountDecimal: formatDeepLinkAmount(ctx.amount),
+    currency: ctx.currency ?? 'EUR',
+    userReference: ctx.referenceId,
     reference: ctx.referenceId,
     purpose: ctx.title,
-    callback: buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'vrpay', 'success', ctx.callbackSignature),
+    callbackSuccess: successCb,
+    callbackFailure: failCb,
+    callback: successCb,
   });
-  return `vrpayme://pay?${params}`;
+  return `vrpayme://payment?${params}`;
 }
 
 /** Spec 4.3.1: Sparkasse S-POS (SoftPOS auf dem Smartphone) */
 export function buildSparkasseDeepLink(ctx: DeepLinkContext, config: SparkasseConfig): string {
+  const callback = buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'sparkasse', 'success', ctx.callbackSignature);
+  const amountCents = String(Math.round(ctx.amount * 100));
   const params = encodeQuery({
     amount: formatDeepLinkAmount(ctx.amount),
+    amountInCents: amountCents,
     currency: ctx.currency ?? 'EUR',
     merchantId: config.merchantId ?? '',
     receiptId: ctx.referenceId,
+    reference: ctx.referenceId,
     description: ctx.title,
-    callback: buildCallbackUrl(ctx.baseUrl, ctx.referenceId, 'sparkasse', 'success', ctx.callbackSignature),
+    callbackUrl: callback,
+    callback,
   });
-  return `spos://payment?${params}`;
+  return `spos://pay?${params}`;
 }
 
 export type CardProvider = 'sumup' | 'vrpay' | 'sparkasse';

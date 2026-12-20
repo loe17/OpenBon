@@ -4,60 +4,80 @@ import path from 'path';
 import prisma from './db';
 
 /**
- * Stellt sicher, dass ein stabiles JWT-Session-Secret existiert.
- *
- * Problem bisher: Ohne SESSION_SECRET-Env hat jede Runtime (Node-Server UND
- * Edge-Middleware-Sandbox) beim ersten Zugriff ein EIGENES Zufalls-Secret
- * generiert. Die Middleware konnte dadurch nie einen vom Server signierten
- * Cookie verifizieren -> jede /admin-Navigation endete beim Redirect zum
- * Startbildschirm, alle API-Calls liefen in 401.
- *
- * Loesung: Das Secret wird einmalig erzeugt und PERSISTENT in der Datenbank
- * abgelegt (EventConfig.sessionSecret) und an process.env.SESSION_SECRET
- * uebergeben. Alle Node-Runtimes signieren und pruefen damit konsistent.
+ * Stellt sicher, dass stabile kryptografische Secrets (JWT-Session-Secret und
+ * E-Bon-/Z-Bon-Signaturschluessel) dauerhaft in der DB und im Prozess vorliegen.
  */
 export async function ensureSessionSecret(): Promise<string> {
-  // Explizit gesetztes Env-Secret hat immer Vorrang
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     setRuntimeSecret(envSecret);
+    await ensureReceiptSigningSecret().catch(() => '');
     return envSecret;
   }
 
   try {
     const config = await prisma.eventConfig.findUnique({
       where: { id: 'default' },
-      select: { sessionSecret: true },
+      select: { sessionSecret: true, receiptSigningSecret: true },
     });
 
     let secret = config?.sessionSecret?.trim() || '';
 
     if (secret.length < 16) {
-      // Kryptografisch sicheres 256-Bit Secret erzeugen und dauerhaft speichern
       secret = crypto.randomBytes(32).toString('hex');
       await prisma.eventConfig.upsert({
         where: { id: 'default' },
         update: { sessionSecret: secret },
         create: { id: 'default', sessionSecret: secret },
       });
-      persistSecretToEnvFile(secret);
+      persistSecretToEnvFile('SESSION_SECRET', secret);
       console.log('[AUTH] Neues JWT-Session-Secret erzeugt und dauerhaft gespeichert.');
     } else if (!process.env.SESSION_SECRET) {
-      // Secret liegt in der DB, aber noch nicht als Umgebungsvariable vor.
-      // Ohne .env-Eintrag kann die Edge-Middleware die Signatur nicht pruefen.
-      persistSecretToEnvFile(secret);
+      persistSecretToEnvFile('SESSION_SECRET', secret);
     }
 
     setRuntimeSecret(secret);
+    await ensureReceiptSigningSecret(config?.receiptSigningSecret).catch(() => '');
     return secret;
   } catch (e) {
     console.warn(
       '[AUTH] Session-Secret konnte nicht aus der DB geladen/erstellt werden:',
       e instanceof Error ? e.message : e,
-      '- Anmeldungen bleiben gesperrt (fail-closed), bis ein Secret etabliert ist.'
+      '- Anmeldungen bleiben gesperrt (fail-closed).'
     );
-    // Bewusst KEIN oeffentlicher Fallback mehr: Ohne Secret sind Tokens
-    // nicht signier- und nicht verifizierbar (M2.1).
+    return '';
+  }
+}
+
+export async function ensureReceiptSigningSecret(existingFromDb?: string | null): Promise<string> {
+  const envSecret =
+    process.env.RECEIPT_SIGNING_SECRET?.trim() || process.env.LICENSE_HMAC_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    setRuntimeReceiptSecret(envSecret);
+    return envSecret;
+  }
+
+  try {
+    let secret = existingFromDb?.trim() || '';
+    if (secret.length < 16) {
+      const cfg = await prisma.eventConfig.findUnique({
+        where: { id: 'default' },
+        select: { receiptSigningSecret: true },
+      });
+      secret = cfg?.receiptSigningSecret?.trim() || '';
+    }
+    if (secret.length < 16) {
+      secret = crypto.randomBytes(32).toString('hex');
+      await prisma.eventConfig.upsert({
+        where: { id: 'default' },
+        update: { receiptSigningSecret: secret },
+        create: { id: 'default', receiptSigningSecret: secret },
+      });
+      console.log('[AUTH] Persistenter E-Bon-/Z-Bon-Signaturschluessel erzeugt.');
+    }
+    setRuntimeReceiptSecret(secret);
+    return secret;
+  } catch {
     return '';
   }
 }
@@ -65,20 +85,18 @@ export async function ensureSessionSecret(): Promise<string> {
 function setRuntimeSecret(secret: string): void {
   process.env.SESSION_SECRET = secret;
   if (typeof globalThis !== 'undefined') {
-    (globalThis as any).__OPENBON_JWT_SECRET__ = secret;
+    (globalThis as Record<string, unknown>).__OPENBON_JWT_SECRET__ = secret;
   }
 }
 
-/**
- * Schreibt das Secret zusaetzlich in die .env-Datei.
- *
- * Grund: Die Edge-Middleware laeuft in einer eigenen Sandbox und sieht keine
- * zur Laufzeit gesetzten `process.env`-Werte. Nur wenn SESSION_SECRET beim
- * Prozessstart bereits als echte Umgebungsvariable existiert, kann die
- * Middleware die JWT-Signatur selbst pruefen statt das Token nur zu dekodieren.
- * Ab dem naechsten Serverstart ist das der Fall.
- */
-function persistSecretToEnvFile(secret: string): void {
+function setRuntimeReceiptSecret(secret: string): void {
+  process.env.RECEIPT_SIGNING_SECRET = secret;
+  if (typeof globalThis !== 'undefined') {
+    (globalThis as Record<string, unknown>).__OPENBON_RECEIPT_SECRET__ = secret;
+  }
+}
+
+function persistSecretToEnvFile(key: string, secret: string): void {
   try {
     const envPath = path.join(process.cwd(), '.env');
     let content = '';
@@ -86,18 +104,18 @@ function persistSecretToEnvFile(secret: string): void {
       content = fs.readFileSync(envPath, 'utf-8');
     }
 
-    if (/^SESSION_SECRET=/m.test(content)) {
-      content = content.replace(/^SESSION_SECRET=.*$/m, `SESSION_SECRET="${secret}"`);
+    const pattern = new RegExp(`^${key}=.*$`, 'm');
+    if (pattern.test(content)) {
+      content = content.replace(pattern, `${key}="${secret}"`);
     } else {
       if (content.length > 0 && !content.endsWith('\n')) content += '\n';
-      content += `SESSION_SECRET="${secret}"\n`;
+      content += `${key}="${secret}"\n`;
     }
 
     fs.writeFileSync(envPath, content, 'utf-8');
-    console.log('[AUTH] SESSION_SECRET in .env hinterlegt (ab naechstem Start prueft auch die Middleware die Signatur).');
   } catch (e) {
     console.warn(
-      '[AUTH] SESSION_SECRET konnte nicht in .env geschrieben werden:',
+      `[AUTH] ${key} konnte nicht in .env geschrieben werden:`,
       e instanceof Error ? e.message : e
     );
   }

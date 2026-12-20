@@ -135,41 +135,41 @@ function ChatPageContent() {
   return (
     <div className="flex-1 flex flex-col h-[calc(100vh-4rem)] overflow-hidden bg-slate-950 text-white max-w-4xl mx-auto w-full">
       {/* Top Bar */}
-      <div className="p-3 sm:p-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between shadow-md">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-blue-600 rounded-2xl shadow">
+      <div className="p-3 sm:p-4 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shadow-md">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="p-2 bg-blue-600 rounded-2xl shadow shrink-0">
             <MessageSquare className="w-5 h-5 text-white" />
           </div>
-          <div>
-            <h1 className="font-extrabold text-base sm:text-lg">Team-Funk & Notrufe</h1>
-            <p className="text-xs text-slate-400">
+          <div className="min-w-0">
+            <h1 className="font-extrabold text-base sm:text-lg leading-tight truncate">Team-Funk &amp; Notrufe</h1>
+            <p className="hidden sm:block text-xs text-slate-400">
               Echtzeit-Kurznachrichten zwischen Service, Theke, Küche und Leitung
             </p>
           </div>
         </div>
 
         {/* Sender Name Identifier Pill & Unified Emergency Button */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => {
               setBroadcastSender(senderName.trim() || 'Team-Funk');
               setShowBroadcastModal(true);
             }}
-            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-lg shadow-rose-950/60 transition active:scale-95 animate-pulse"
+            className="min-h-[38px] px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-lg shadow-rose-950/60 transition active:scale-95 shrink-0"
             title="Sendet sofort einen Notruf / Eildurchsage mit Ton an alle Geräte"
           >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Eildurchsage & Notruf</span>
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>Eildurchsage</span>
           </button>
 
-          <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 px-3 py-1.5 rounded-xl text-xs">
-            <User className="w-3.5 h-3.5 text-blue-400" />
+          <div className="flex-1 sm:flex-initial flex items-center gap-1.5 bg-slate-950 border border-slate-700 px-2.5 py-1.5 rounded-xl text-xs min-w-0">
+            <User className="w-3.5 h-3.5 text-blue-400 shrink-0" />
             <input
               type="text"
               value={senderName}
               onChange={(e) => setSenderName(e.target.value)}
-              className="bg-transparent border-none text-white font-bold text-xs focus:outline-none w-24 sm:w-32"
+              className="bg-transparent border-none text-white font-bold text-xs focus:outline-none w-full sm:w-32 min-w-0"
               title="Klicke zum Ändern deines Funk-Namens"
             />
           </div>

@@ -1,6 +1,8 @@
 import net from 'net';
 import fs from 'fs';
+import path from 'path';
 import prisma from './db';
+import { getOrCreateOpenPeriod } from './register-period';
 
 /**
  * Spec 7.2: Integrierte Self-Healing Selbstdiagnose.
@@ -8,8 +10,7 @@ import prisma from './db';
  * Läuft beim Serverstart und danach zyklisch alle 60 Sekunden:
  *  - Datenbank-Integrität: prüft Tabellenstrukturen und behebt verwaiste Bestellzeilen
  *  - Drucker-Socket-Wächter: erkennt hängende Druckaufträge und startet den Spooler neu
- *  - HA-Journal-Konsistenz: bereinigt fehlerhafte Sync-Locks
- *  - N1: HA-Sync-Secret-Zustand (schwach/ok) + Litestream-Replikat-Frische
+ *  - Litestream-Replikat-Frische (Cold-Standby / Off-Device Backup)
  */
 
 export type CheckStatus = 'OK' | 'WARNING' | 'ERROR';
@@ -45,8 +46,8 @@ const REQUIRED_TABLES = [
   'PrintGroup',
   'RegisterPeriod',
   'CashMovement',
-  'SyncJournal',
   'TapLine',
+  'WaiterSettlement',
 ];
 
 /** Prüfung 1: Datenbank-Integrität inkl. Reparatur verwaister Datensätze */
@@ -67,7 +68,7 @@ async function checkDatabase(): Promise<DiagnosticCheck> {
         id: 'database',
         label: 'Datenbank-Integrität',
         status: 'ERROR',
-        detail: `Fehlende Tabellen: ${missing.join(', ')}. Bitte "npm run db:push" ausführen.`,
+        detail: `Fehlende Tabellen: ${missing.join(', ')}. Bitte "npx prisma db push" ausführen.`,
         repaired: 0,
         durationMs: Date.now() - started,
       };
@@ -105,39 +106,13 @@ async function checkDatabase(): Promise<DiagnosticCheck> {
       notes.push(`${emptyOrders.length} leere Bestellung(en) geschlossen`);
     }
 
-    // Tische, die als belegt markiert sind, obwohl nichts mehr offen ist
-    const occupied = await prisma.diningTable.findMany({
-      where: { status: 'OCCUPIED' },
-      select: { id: true },
-    });
-    let freed = 0;
-    for (const table of occupied) {
-      const open = await prisma.orderItem.count({
-        where: {
-          isCancelled: false,
-          order: { tableId: table.id, status: { in: ['OPEN', 'IN_PREPARATION', 'READY'] } },
-        },
-      });
-      if (open === 0) {
-        await prisma.diningTable.update({
-          where: { id: table.id },
-          data: { status: 'FREE', activeWaiterName: null },
-        });
-        freed++;
-      }
-    }
-    if (freed > 0) {
-      repaired += freed;
-      notes.push(`${freed} Tisch(e) automatisch freigegeben`);
-    }
+    // WICHTIG: Belegte Tische mit 0 offenen Positionen NICHT automatisch freigeben –
+    // Kellner oeffnen Tische teils vor der ersten Bestellung oder haben sie bewusst reserviert.
 
-    // Sicherstellen, dass immer genau eine Kassenperiode offen ist
+    // Sicherstellen, dass immer eine Kassenperiode offen ist (race-safe)
     const openPeriods = await prisma.registerPeriod.count({ where: { status: 'OPEN' } });
     if (openPeriods === 0) {
-      const last = await prisma.registerPeriod.findFirst({ orderBy: { periodNumber: 'desc' } });
-      await prisma.registerPeriod.create({
-        data: { periodNumber: (last?.periodNumber ?? 0) + 1 },
-      });
+      await getOrCreateOpenPeriod();
       repaired++;
       notes.push('Neue Kassenperiode eröffnet');
     }
@@ -176,6 +151,20 @@ function probeSocket(host: string, port: number, timeoutMs = 1500): Promise<bool
   });
 }
 
+function isNonTcpPrinter(printer: { connectionType?: string | null; ipAddress: string }): boolean {
+  const conn = (printer.connectionType || '').toUpperCase();
+  if (conn === 'USB_SERVER' || conn === 'WEB_RELAY') return true;
+  const ip = (printer.ipAddress || '').trim();
+  const upper = ip.toUpperCase();
+  return (
+    upper === 'WEB_RELAY' ||
+    upper === 'USB_SERVER' ||
+    upper.startsWith('RELAY') ||
+    ip.startsWith('/dev/') ||
+    /^COM\d+$/i.test(ip)
+  );
+}
+
 /** Prüfung 2: Drucker-Socket-Wächter */
 async function checkPrinters(): Promise<DiagnosticCheck> {
   const started = Date.now();
@@ -196,25 +185,18 @@ async function checkPrinters(): Promise<DiagnosticCheck> {
     }
 
     const unreachable: string[] = [];
+    let tcpCount = 0;
+    let nonTcpCount = 0;
     for (const printer of printers) {
+      if (isNonTcpPrinter(printer)) {
+        nonTcpCount++;
+        continue;
+      }
+      tcpCount++;
       const ok = await probeSocket(printer.ipAddress, printer.port || 9100);
       if (!ok) unreachable.push(`${printer.name} (${printer.ipAddress}:${printer.port})`);
     }
 
-    // Haengende Bonpositionen erkennen.
-    //
-    // Bisher wurde hier nur `restartSpooler()` aufgerufen. Da die betroffenen
-    // Positionen nie den Status wechselten, fand die naechste Runde exakt
-    // dieselben wieder: der leere Spooler wurde im Minutentakt endlos neu
-    // gestartet ("[SPOOLER] Neustart - 0 Auftraege") und die Diagnose meldete
-    // jedes Mal eine Reparatur, die nichts bewirkt hat.
-    //
-    // Jetzt wird unterschieden: Gibt es zu einer Position noch einen offenen
-    // Druckauftrag, ist der Spooler tatsaechlich zustaendig und wird angestossen.
-    // Gibt es keinen, ist der Auftrag unwiederbringlich verloren gegangen (etwa
-    // durch einen Absturz vor dem Einreihen) - dann wird die Position als
-    // fehlerhaft gekennzeichnet, damit sie sichtbar wird und die Pruefung
-    // beim naechsten Lauf zur Ruhe kommt.
     const stuckItems = await prisma.orderItem.findMany({
       where: {
         printStatus: 'PENDING',
@@ -236,7 +218,7 @@ async function checkPrinters(): Promise<DiagnosticCheck> {
 
       if (openJobs > 0) {
         const { networkSpooler } = await import('./printer/network-spooler');
-        networkSpooler.restartSpooler();
+        await networkSpooler.restartSpooler();
         requeued = openJobs;
         repaired++;
       } else {
@@ -259,14 +241,16 @@ async function checkPrinters(): Promise<DiagnosticCheck> {
       );
     }
 
+    const okSummary =
+      nonTcpCount > 0
+        ? `${tcpCount} Netzwerkdrucker erreichbar, ${nonTcpCount} USB/Relay-Drucker aktiv, keine hängenden Aufträge.`
+        : `${tcpCount} Netzwerkdrucker erreichbar, keine hängenden Aufträge.`;
+
     return {
       id: 'printers',
       label: 'Drucker-Socket-Wächter',
-      status: unreachable.length > 0 ? 'WARNING' : stuck > 0 ? 'WARNING' : 'OK',
-      detail:
-        details.length > 0
-          ? details.join(' · ')
-          : `${printers.length} Drucker erreichbar, keine hängenden Aufträge.`,
+      status: unreachable.length > 0 || stuck > 0 ? 'WARNING' : 'OK',
+      detail: details.length > 0 ? details.join(' · ') : okSummary,
       repaired,
       durationMs: Date.now() - started,
     };
@@ -282,174 +266,34 @@ async function checkPrinters(): Promise<DiagnosticCheck> {
   }
 }
 
-/** Prüfung 3: HA-Journal-Konsistenz */
-async function checkSyncJournal(): Promise<DiagnosticCheck> {
-  const started = Date.now();
-  let repaired = 0;
-  const notes: string[] = [];
-
-  try {
-    const config = await prisma.eventConfig.findUnique({ where: { id: 'default' } });
-
-    // Journal beschneiden, damit es auf dem Pi nicht unbegrenzt wächst
-    const total = await prisma.syncJournal.count();
-    const KEEP = 5000;
-    if (total > KEEP) {
-      const cutoff = await prisma.syncJournal.findMany({
-        orderBy: { id: 'desc' },
-        skip: KEEP,
-        take: 1,
-        select: { id: true },
-      });
-      if (cutoff.length > 0) {
-        const deleted = await prisma.syncJournal.deleteMany({
-          where: { id: { lte: cutoff[0].id } },
-        });
-        repaired += deleted.count;
-        notes.push(`${deleted.count} alte Journal-Einträge bereinigt`);
-      }
-    }
-
-    // Fehlerhafte Einträge ohne verwertbares Payload entfernen (fehlerhafte Sync-Locks)
-    const broken = await prisma.syncJournal.findMany({
-      where: { OR: [{ payload: '' }, { entityId: '' }] },
-      select: { id: true },
-    });
-    if (broken.length > 0) {
-      await prisma.syncJournal.deleteMany({ where: { id: { in: broken.map((b) => b.id) } } });
-      repaired += broken.length;
-      notes.push(`${broken.length} fehlerhafte Journal-Einträge entfernt`);
-    }
-
-    let status: CheckStatus = repaired > 0 ? 'WARNING' : 'OK';
-    if (config?.haRole === 'STANDBY' && !config.haPartnerUrl) {
-      status = 'WARNING';
-      notes.push('STANDBY-Rolle ohne konfigurierte Partner-URL');
-    }
-
-    return {
-      id: 'ha_journal',
-      label: 'HA-Journal Konsistenz',
-      status,
-      detail:
-        notes.length > 0
-          ? notes.join(' · ')
-          : `Journal konsistent (${total} Einträge, Rolle: ${config?.haRole ?? 'PRIMARY'}).`,
-      repaired,
-      durationMs: Date.now() - started,
-    };
-  } catch (error) {
-    return {
-      id: 'ha_journal',
-      label: 'HA-Journal Konsistenz',
-      status: 'ERROR',
-      detail: error instanceof Error ? error.message : 'Unbekannter Journal-Fehler',
-      repaired,
-      durationMs: Date.now() - started,
-    };
-  }
-}
-
-let isRunning = false;
-
 /**
- * N1 Prüfung 4: Zustand des HA-Sync-Secrets.
- * Automatische Erkennung statt manuellem Pairing-Skript: Ein schwaches Secret
- * bei konfiguriertem Partnerknoten erzeugt eine dauerhafte Meldung mit
- * Fix-Hinweis auf den In-App-Assistenten (Einstellungen > Allgemein).
- */
-async function checkHaSecret(): Promise<DiagnosticCheck> {
-  const startedAt = Date.now();
-  try {
-    const { getHaSecretStatus } = await import('./ha/ha-secret');
-    const status = await getHaSecretStatus();
-
-    if (!status.partnerConfigured) {
-      if (status.isWeak || !status.hasSecret) {
-        // Einzelknoten: ensureHaSecretHardened rotiert beim naechsten Start;
-        // solange kein Sync-Endpunkt exponiert wird, ist das unkritisch.
-        return {
-          id: 'ha_secret',
-          label: 'HA-Sync-Secret',
-          status: 'OK',
-          detail:
-            'Einzelbetrieb ohne Partner - Sync-Endpunkte bleiben geschlossen.' +
-            (status.enforceMode ? ' Enforce-Modus aktiv.' : ''),
-          repaired: 0,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-      return {
-        id: 'ha_secret',
-        label: 'HA-Sync-Secret',
-        status: 'OK',
-        detail: 'Starkes Einzelknoten-Secret aktiv.',
-        repaired: 0,
-        durationMs: Date.now() - startedAt,
-      };
-    }
-
-    if (status.isWeak) {
-      return {
-        id: 'ha_secret',
-        label: 'HA-Sync-Secret',
-        status: 'WARNING',
-        detail:
-          'Doppelbetrieb mit oeffentlich bekanntem Standard-Secret. Bitte in den Einstellungen ' +
-          '(Allgemein > Hochverfuegbarkeit) den HA-Assistenten oeffnen und die Knoten pairen.',
-        repaired: 0,
-        durationMs: Date.now() - startedAt,
-      };
-    }
-
-    return {
-      id: 'ha_secret',
-      label: 'HA-Sync-Secret',
-      status: 'OK',
-      detail:
-        `Starkes Secret aktiv (${status.source})` +
-        (status.enforceMode ? ', Enforce-Modus aktiv' : '') +
-        '.',
-      repaired: 0,
-      durationMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      id: 'ha_secret',
-      label: 'HA-Sync-Secret',
-      status: 'WARNING',
-      detail: `Zustand nicht pruefbar: ${err instanceof Error ? err.message : String(err)}`,
-      repaired: 0,
-      durationMs: Date.now() - startedAt,
-    };
-  }
-}
-
-/**
- * N1 Prüfung 5: Frische des Litestream-Replikats (lokale Backup-Kopie).
- * Dieselben Schwellwerte wie im Preflight (120 s OK, darunter Warnung/Störung),
- * damit die Regelmeldung aus einem einzigen 60-s-Zyklus kommt.
+ * Prüfung 3: Frische des Litestream-Replikats (Cold-Standby / Off-Device Backup).
  */
 async function checkLitestreamReplicaFreshness(): Promise<DiagnosticCheck> {
   const startedAt = Date.now();
-  const replicaDir = './prisma/backups/litestream-replica';
+  const replicaDir = process.env.LITESTREAM_REPLICA_DIR
+    ? path.resolve(process.env.LITESTREAM_REPLICA_DIR)
+    : path.join(process.cwd(), 'prisma', 'backups', 'litestream-replica');
   try {
-    if (!fs.existsSync(replicaDir)) {
+    try {
+      await fs.promises.access(replicaDir, fs.constants.R_OK);
+    } catch {
       return {
         id: 'litestream_age',
-        label: 'Litestream-Replikat',
+        label: 'Litestream-Replikat (Cold-Standby)',
         status: 'OK',
-        detail: 'Kein lokales Replikatverzeichnis vorhanden - Litestream offenbar nicht konfiguriert.',
+        detail: 'Kein lokales Litestream-Replikatverzeichnis aktiv (Einzelbetrieb / reguläres Backup).',
         repaired: 0,
         durationMs: Date.now() - startedAt,
       };
     }
 
+    const entries = await fs.promises.readdir(replicaDir);
     let newestMtime = 0;
-    for (const entry of fs.readdirSync(replicaDir)) {
-      if (!entry.endsWith('.db')) continue;
+    for (const entry of entries) {
+      if (!entry.endsWith('.db') && !entry.endsWith('.wal') && !entry.endsWith('.lz4')) continue;
       try {
-        const stat = fs.statSync(`${replicaDir}/${entry}`);
+        const stat = await fs.promises.stat(path.join(replicaDir, entry));
         if (stat.mtimeMs > newestMtime) newestMtime = stat.mtimeMs;
       } catch {}
     }
@@ -457,9 +301,9 @@ async function checkLitestreamReplicaFreshness(): Promise<DiagnosticCheck> {
     if (newestMtime === 0) {
       return {
         id: 'litestream_age',
-        label: 'Litestream-Replikat',
+        label: 'Litestream-Replikat (Cold-Standby)',
         status: 'WARNING',
-        detail: 'Replikatverzeichnis enthaelt keine .db-Datei - Backup-Frische unklar.',
+        detail: 'Replikatverzeichnis enthält noch keine Replikat-Datei – Backup-Frische unklar.',
         repaired: 0,
         durationMs: Date.now() - startedAt,
       };
@@ -469,7 +313,7 @@ async function checkLitestreamReplicaFreshness(): Promise<DiagnosticCheck> {
     if (ageSeconds < 120) {
       return {
         id: 'litestream_age',
-        label: 'Litestream-Replikat',
+        label: 'Litestream-Replikat (Cold-Standby)',
         status: 'OK',
         detail: `Letztes Replikat vor ${ageSeconds}s aktualisiert.`,
         repaired: 0,
@@ -479,32 +323,34 @@ async function checkLitestreamReplicaFreshness(): Promise<DiagnosticCheck> {
     if (ageSeconds < 600) {
       return {
         id: 'litestream_age',
-        label: 'Litestream-Replikat',
+        label: 'Litestream-Replikat (Cold-Standby)',
         status: 'WARNING',
-        detail: `Replikat ${Math.round(ageSeconds / 60)} Minuten alt - schwaecher als gewoehnlich.`,
+        detail: `Replikat ${Math.round(ageSeconds / 60)} Minuten alt – langsamer als gewöhnlich.`,
         repaired: 0,
         durationMs: Date.now() - startedAt,
       };
     }
     return {
       id: 'litestream_age',
-      label: 'Litestream-Replikat',
+      label: 'Litestream-Replikat (Cold-Standby)',
       status: 'ERROR',
-      detail: `Replikat ${Math.round(ageSeconds / 60)} Minuten alt - Litestream laeuft moeglicherweise nicht.`,
+      detail: `Replikat ${Math.round(ageSeconds / 60)} Minuten alt – Litestream läuft möglicherweise nicht.`,
       repaired: 0,
       durationMs: Date.now() - startedAt,
     };
   } catch (err) {
     return {
       id: 'litestream_age',
-      label: 'Litestream-Replikat',
+      label: 'Litestream-Replikat (Cold-Standby)',
       status: 'WARNING',
-      detail: `Frische nicht pruefbar: ${err instanceof Error ? err.message : String(err)}`,
+      detail: `Frische nicht prüfbar: ${err instanceof Error ? err.message : String(err)}`,
       repaired: 0,
       durationMs: Date.now() - startedAt,
     };
   }
 }
+
+let isRunning = false;
 
 /** Führt alle Prüfungen aus und protokolliert das Ergebnis. */
 export async function runDiagnostics(persist = true): Promise<DiagnosticsResult> {
@@ -524,9 +370,7 @@ export async function runDiagnostics(persist = true): Promise<DiagnosticsResult>
     const checks = [
       await checkDatabase(),
       await checkPrinters(),
-      await checkSyncJournal(),
-      await checkHaSecret(), // N1: automatische Pruefung statt manueller Skript-Befehle
-      await checkLitestreamReplicaFreshness(), // N1: Backup-Frische im Regelbetrieb sichtbar machen
+      await checkLitestreamReplicaFreshness(),
     ];
 
     const repairsCount = checks.reduce((s, c) => s + c.repaired, 0);
@@ -555,7 +399,6 @@ export async function runDiagnostics(persist = true): Promise<DiagnosticsResult>
             durationMs,
           },
         });
-        // Historie begrenzen
         const count = await prisma.diagnosticRun.count();
         if (count > 200) {
           const old = await prisma.diagnosticRun.findMany({
@@ -586,7 +429,6 @@ let cycleTimer: NodeJS.Timeout | null = null;
 export function startDiagnosticsCycle(intervalMs = 60000): void {
   if (cycleTimer) return;
 
-  // Starte automatischen SQLite Backup-Scheduler
   try {
     const { startAutoBackupScheduler } = require('./backup-scheduler');
     startAutoBackupScheduler();

@@ -24,7 +24,7 @@ describe('Predictive Forecasting & Analytics Engine (Cent-hart)', () => {
     ];
 
     const hourly = computeHourlySales(fakeOrders);
-    expect(hourly).toHaveLength(16);
+    expect(hourly).toHaveLength(24);
 
     const h12 = hourly.find((h) => h.hour === 12);
     expect(h12).toBeDefined();

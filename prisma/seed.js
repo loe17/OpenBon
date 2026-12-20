@@ -3,7 +3,7 @@ try {
 } catch {}
 
 if (!process.env.DATABASE_URL) {
-  process.env.DATABASE_URL = 'file:./prisma/dev.db';
+  process.env.DATABASE_URL = 'file:./dev.db';
 }
 
 const { PrismaClient } = require('@prisma/client');
@@ -50,7 +50,6 @@ async function main() {
       receiptFooterText: '',
       baseUrl: 'http://openbon.local',
       zvtPort: 20007,
-      haRole: 'PRIMARY',
       tokenSequence: 100,
       invoiceSequence: 1000,
     },
@@ -277,6 +276,8 @@ async function main() {
       sortIndex: 0,
       categoryId: catFood.id,
       printGroupId: kitchenPrintGroup.id,
+      trackStock: true,
+      stockQuantity: 85,
       options: {
         create: [
           { name: 'mit Zitrone', priceDeltaCents: 0, sortIndex: 0 },
@@ -298,6 +299,8 @@ async function main() {
       sortIndex: 1,
       categoryId: catFood.id,
       printGroupId: kitchenPrintGroup.id,
+      trackStock: true,
+      stockQuantity: 120,
     },
   });
 
@@ -312,6 +315,8 @@ async function main() {
       sortIndex: 2,
       categoryId: catFood.id,
       printGroupId: kitchenPrintGroup.id,
+      trackStock: true,
+      stockQuantity: 85,
       options: {
         create: [
           { name: 'mit Ketchup', priceDeltaCents: 0, sortIndex: 0 },
@@ -367,10 +372,10 @@ async function main() {
     },
   });
 
-  // 7. Tischplan generieren (4 Reihen à 6 Tische = 24 Tische)
+  // 7. Tischplan generieren (4 Reihen à 6 Tische = 24 Tische, 1-indiziert)
   let tableCount = 1;
-  for (let row = 0; row < 4; row++) {
-    for (let col = 0; col < 6; col++) {
+  for (let row = 1; row <= 4; row++) {
+    for (let col = 1; col <= 6; col++) {
       await prisma.diningTable.create({
         data: {
           tableNumber: tableCount,

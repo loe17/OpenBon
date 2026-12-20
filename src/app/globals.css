@@ -8,6 +8,14 @@
     --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
 
+    /* Semantische Design-Tokens (Dark Default) */
+    --bg-canvas: #020617;
+    --bg-surface: #0f172a;
+    --bg-elevated: #1e293b;
+    --text-primary: #f8fafc;
+    --text-muted: #94a3b8;
+    --border-subtle: #334155;
+
     --background: 222.2 84% 3.5%;
     --foreground: 210 40% 98%;
     --card: 222.2 84% 6%;
@@ -30,7 +38,17 @@
     --radius: 1rem;
   }
 
-  html.light {
+  html.light,
+  html[data-theme="light"],
+  html.speed-light,
+  html[data-theme="speed-light"] {
+    --bg-canvas: #f1f5f9;
+    --bg-surface: #ffffff;
+    --bg-elevated: #e2e8f0;
+    --text-primary: #0f172a;
+    --text-muted: #475569;
+    --border-subtle: #cbd5e1;
+
     --background: 210 40% 98%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;
@@ -53,231 +71,24 @@
     color-scheme: light;
   }
 
-  html.dark {
+  html.dark,
+  html[data-theme="dark"],
+  html.speed,
+  html[data-theme="speed"] {
     color-scheme: dark;
   }
-}
 
-@layer base {
   * {
     @apply border-slate-700;
     -webkit-tap-highlight-color: transparent;
   }
+
   body {
-    @apply bg-slate-950 text-slate-100;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-feature-settings: "rlig" 1, "calt" 1;
   }
-}
 
-/* ==========================================================================
-   Themes: dark (Dunkel), light (Hell), tradition (Tradition), speed (Kompakt)
-   ========================================================================== */
-
-/* Theme 1: Dunkel (Modern Deep Slate, weiche Radien, subtiler Glow) */
-html.dark body, html[data-theme="dark"] body {
-  background-color: #020617 !important;
-  color: #f8fafc !important;
-}
-
-/* Theme 2: Hell (Klares Tageslicht, reine Weissflächen, tiefschwarze Schrift) */
-html.light body, html[data-theme="light"] body {
-  background-color: #f1f5f9 !important;
-  color: #000000 !important;
-}
-html.light header, html.light nav, html[data-theme="light"] header, html[data-theme="light"] nav {
-  background-color: #ffffff !important;
-  color: #000000 !important;
-  border-color: #cbd5e1 !important;
-  box-shadow: 0 2px 4px 0 rgb(0 0 0 / 0.06) !important;
-}
-html.light .bg-slate-950, html.light [class*="bg-slate-950"], html[data-theme="light"] .bg-slate-950, html[data-theme="light"] [class*="bg-slate-950"] { background-color: #f8fafc !important; border-color: #94a3b8 !important; }
-html.light .bg-slate-900, html.light [class*="bg-slate-900"], html[data-theme="light"] .bg-slate-900, html[data-theme="light"] [class*="bg-slate-900"] { background-color: #ffffff !important; border-color: #cbd5e1 !important; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.07) !important; }
-html.light .bg-slate-800, html.light [class*="bg-slate-800"], html[data-theme="light"] .bg-slate-800, html[data-theme="light"] [class*="bg-slate-800"] { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #0f172a !important; }
-html.light .bg-slate-700, html.light [class*="bg-slate-700"], html[data-theme="light"] .bg-slate-700, html[data-theme="light"] [class*="bg-slate-700"] { background-color: #e2e8f0 !important; border-color: #94a3b8 !important; color: #000000 !important; }
-html.light .bg-slate-900\/95, html.light .bg-slate-900\/90, html.light .bg-slate-900\/80, html.light .bg-slate-900\/60,
-html[data-theme="light"] .bg-slate-900\/95, html[data-theme="light"] .bg-slate-900\/90, html[data-theme="light"] .bg-slate-900\/80, html[data-theme="light"] .bg-slate-900\/60 { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #0f172a !important; }
-html.light .bg-amber-950\/40, html[data-theme="light"] .bg-amber-950\/40 { background-color: #fef3c7 !important; border-color: #d97706 !important; color: #92400e !important; }
-html.light .bg-rose-950\/60, html.light .bg-red-500\/20, html[data-theme="light"] .bg-rose-950\/60, html[data-theme="light"] .bg-red-500\/20 { background-color: #fee2e2 !important; border-color: #fca5a5 !important; color: #991b1b !important; }
-html.light .border-slate-800, html.light .border-slate-700, html[data-theme="light"] .border-slate-800, html[data-theme="light"] .border-slate-700 { border-color: #cbd5e1 !important; }
-html.light .text-white, html.light .text-slate-100, html.light .text-slate-200, html[data-theme="light"] .text-white, html[data-theme="light"] .text-slate-100, html[data-theme="light"] .text-slate-200 { color: #000000 !important; }
-html.light .text-slate-400, html.light .text-slate-300, html[data-theme="light"] .text-slate-400, html[data-theme="light"] .text-slate-300 { color: #475569 !important; }
-html.light .text-slate-500, html.light .text-slate-600, html[data-theme="light"] .text-slate-500, html[data-theme="light"] .text-slate-600 { color: #334155 !important; }
-html.light .text-emerald-400, html.light .text-emerald-300, html[data-theme="light"] .text-emerald-400, html[data-theme="light"] .text-emerald-300 { color: #047857 !important; font-weight: 800 !important; }
-html.light .text-amber-400, html.light .text-amber-300, html[data-theme="light"] .text-amber-400, html[data-theme="light"] .text-amber-300 { color: #b45309 !important; font-weight: 800 !important; }
-html.light .text-amber-200, html[data-theme="light"] .text-amber-200 { color: #92400e !important; font-weight: 800 !important; }
-html.light .text-red-400, html.light .text-red-300, html.light .text-rose-400, html.light .text-rose-300, html[data-theme="light"] .text-red-400, html[data-theme="light"] .text-red-300, html[data-theme="light"] .text-rose-400, html[data-theme="light"] .text-rose-300 { color: #b91c1c !important; font-weight: 800 !important; }
-html.light .text-blue-400, html.light .text-blue-300, html[data-theme="light"] .text-blue-400, html[data-theme="light"] .text-blue-300 { color: #1d4ed8 !important; font-weight: 800 !important; }
-html.light input, html.light select, html.light textarea, html[data-theme="light"] input, html[data-theme="light"] select, html[data-theme="light"] textarea { background-color: #ffffff !important; color: #000000 !important; border-color: #64748b !important; }
-html.light .keypad-key, html[data-theme="light"] .keypad-key { background-color: #ffffff !important; color: #000000 !important; border-color: #94a3b8 !important; box-shadow: 0 2px 4px rgba(0,0,0,0.06) !important; }
-html.light .from-blue-950\/40, html[data-theme="light"] .from-blue-950\/40 { background-color: #eff6ff !important; border-color: #bfdbfe !important; }
-html.light .bg-slate-950\/60, html[data-theme="light"] .bg-slate-950\/60 { background-color: #ffffff !important; border-color: #cbd5e1 !important; color: #000000 !important; }
-html.light button:disabled, html.light [disabled], html[data-theme="light"] button:disabled, html[data-theme="light"] [disabled] { background-color: #e2e8f0 !important; color: #475569 !important; border-color: #cbd5e1 !important; }
-html.light button:disabled *, html[data-theme="light"] button:disabled * { color: #475569 !important; }
-html.light .bg-blue-600\/20, html[data-theme="light"] .bg-blue-600\/20 { background-color: #eff6ff !important; border-color: #3b82f6 !important; color: #1d4ed8 !important; }
-html.light .bg-blue-600\/30, html[data-theme="light"] .bg-blue-600\/30 { background-color: #dbeafe !important; border-color: #2563eb !important; color: #1e40af !important; }
-html.light .border-blue-900\/50, html[data-theme="light"] .border-blue-900\/50 { background-color: #eff6ff !important; border-color: #93c5fd !important; }
-html.light .border-amber-900\/50, html[data-theme="light"] .border-amber-900\/50 { background-color: #fffbeb !important; border-color: #fcd34d !important; }
-html.light .border-purple-900\/50, html[data-theme="light"] .border-purple-900\/50 { background-color: #faf5ff !important; border-color: #d8b4fe !important; }
-
-
-html.light .bg-gradient-to-b,
-html.light .bg-gradient-to-br,
-html.light .bg-gradient-to-r,
-html[data-theme="light"] .bg-gradient-to-b,
-html[data-theme="light"] .bg-gradient-to-br,
-html[data-theme="light"] .bg-gradient-to-r {
-  background-image: none !important;
-  background-color: #ffffff !important;
-}
-
-/* Redesign 2b: KDS Ticket Kopf */
-.kds-ticket-header {
-  background-color: #1c1917;
-  border-bottom: 1px solid #78350f;
-}
-html.light .kds-ticket-header, html[data-theme="light"] .kds-ticket-header {
-  background-color: #fffbeb !important;
-  border-bottom-color: #fde68a !important;
-}
-
-/* Redesign 2b: Kellner Tischkarte Offen */
-.waiter-table-open {
-  background-color: #1c1310;
-  border-color: #b45309;
-}
-html.light .waiter-table-open, html[data-theme="light"] .waiter-table-open {
-  background-color: #fffbeb !important;
-  border-color: #f59e0b !important;
-}
-
-/* Redesign 2b: Kellner Stummschalt-Knopf */
-.waiter-mute-btn {
-  background-color: #450a0a;
-  border-color: #9f1239;
-  color: #fb7185;
-}
-html.light .waiter-mute-btn, html[data-theme="light"] .waiter-mute-btn {
-  background-color: #fee2e2 !important;
-  border-color: #fca5a5 !important;
-  color: #b91c1c !important;
-}
-
-/* Redesign 2b: Admin Prognose Banner */
-.admin-forecast-banner {
-  background-color: #1e1b4b;
-  border-color: #3730a3;
-}
-html.light .admin-forecast-banner, html[data-theme="light"] .admin-forecast-banner {
-  background-color: #eef2ff !important;
-  border-color: #c7d2fe !important;
-}
-
-/* Theme 3: Kompakt Hell (High-Speed Tresen, sonnentauglich hell, 4px-Radien) */
-html.speed-light body, html[data-theme="speed-light"] body {
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
-}
-html.speed-light header, html.speed-light nav, html[data-theme="speed-light"] header, html[data-theme="speed-light"] nav {
-  background-color: #ffffff !important;
-  border-color: #2563eb !important;
-  border-bottom-width: 2px !important;
-  color: #0f172a !important;
-}
-html.speed-light .bg-slate-950, html[data-theme="speed-light"] .bg-slate-950 { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #0f172a !important; }
-html.speed-light .bg-slate-900, html[data-theme="speed-light"] .bg-slate-900 { background-color: #ffffff !important; border-color: #94a3b8 !important; color: #0f172a !important; }
-html.speed-light .bg-slate-800, html[data-theme="speed-light"] .bg-slate-800 { background-color: #e2e8f0 !important; border-color: #64748b !important; color: #0f172a !important; }
-html.speed-light .border-slate-800, html.speed-light .border-slate-700, html[data-theme="speed-light"] .border-slate-800, html[data-theme="speed-light"] .border-slate-700 { border-color: #cbd5e1 !important; }
-html.speed-light .text-white, html.speed-light .text-slate-100, html[data-theme="speed-light"] .text-white, html[data-theme="speed-light"] .text-slate-100 { color: #0f172a !important; }
-html.speed-light .text-slate-300, html.speed-light .text-slate-400, html[data-theme="speed-light"] .text-slate-300, html[data-theme="speed-light"] .text-slate-400 { color: #334155 !important; }
-html.speed-light .text-slate-500, html[data-theme="speed-light"] .text-slate-500 { color: #64748b !important; }
-html.speed-light .rounded-3xl, html.speed-light .rounded-2xl, html.speed-light .rounded-xl, html[data-theme="speed-light"] .rounded-3xl, html[data-theme="speed-light"] .rounded-2xl, html[data-theme="speed-light"] .rounded-xl { border-radius: 0.25rem !important; }
-html.speed-light button, html[data-theme="speed-light"] button { font-weight: 800 !important; }
-html.speed-light .p-4, html[data-theme="speed-light"] .p-4 { padding: 0.75rem !important; }
-html.speed-light .p-6, html[data-theme="speed-light"] .p-6 { padding: 1rem !important; }
-html.speed-light .gap-4, html[data-theme="speed-light"] .gap-4 { gap: 0.5rem !important; }
-html.speed-light .gap-6, html[data-theme="speed-light"] .gap-6 { gap: 0.75rem !important; }
-html.speed-light .keypad-key, html[data-theme="speed-light"] .keypad-key { background-color: #e2e8f0 !important; color: #0f172a !important; border-color: #2563eb !important; border-radius: 0.25rem !important; }
-
-/* Theme 4: Kompakt Dunkel (High-Speed Tresen, 4px-Radien, maximale Kacheldichte) */
-html.speed body, html[data-theme="speed"] body {
-  background-color: #080c14 !important;
-  color: #ffffff !important;
-}
-html.speed header, html.speed nav, html[data-theme="speed"] header, html[data-theme="speed"] nav {
-  background-color: #0d1527 !important;
-  border-color: #2563eb !important;
-  border-bottom-width: 2px !important;
-}
-html.speed .bg-slate-950, html[data-theme="speed"] .bg-slate-950 { background-color: #080c14 !important; border-color: #1e293b !important; }
-html.speed .bg-slate-900, html[data-theme="speed"] .bg-slate-900 { background-color: #0f172a !important; border-color: #2563eb !important; }
-html.speed .bg-slate-800, html[data-theme="speed"] .bg-slate-800 { background-color: #1e293b !important; border-color: #3b82f6 !important; }
-html.speed .border-slate-800, html.speed .border-slate-700, html[data-theme="speed"] .border-slate-800, html[data-theme="speed"] .border-slate-700 { border-color: #334155 !important; }
-html.speed .rounded-3xl, html.speed .rounded-2xl, html.speed .rounded-xl, html[data-theme="speed"] .rounded-3xl, html[data-theme="speed"] .rounded-2xl, html[data-theme="speed"] .rounded-xl { border-radius: 0.25rem !important; }
-html.speed button, html[data-theme="speed"] button { font-weight: 800 !important; }
-html.speed .p-4, html[data-theme="speed"] .p-4 { padding: 0.75rem !important; }
-html.speed .p-6, html[data-theme="speed"] .p-6 { padding: 1rem !important; }
-html.speed .gap-4, html[data-theme="speed"] .gap-4 { gap: 0.5rem !important; }
-html.speed .gap-6, html[data-theme="speed"] .gap-6 { gap: 0.75rem !important; }
-html.speed .bg-gradient-to-b:not(.coin-btn),
-html.speed .bg-gradient-to-br:not(.coin-btn),
-html.speed .bg-gradient-to-r:not(.coin-btn),
-html[data-theme="speed"] .bg-gradient-to-b:not(.coin-btn),
-html[data-theme="speed"] .bg-gradient-to-br:not(.coin-btn),
-html[data-theme="speed"] .bg-gradient-to-r:not(.coin-btn) {
-  background-image: none !important;
-  background-color: #080c14 !important;
-}
-html.speed .keypad-key, html[data-theme="speed"] .keypad-key { background-color: #0f172a !important; color: #ffffff !important; border-color: #2563eb !important; border-radius: 0.25rem !important; }
-
-/* Erhalte weisse Schrift auf bunten Funktions-Buttons in hellen Themes */
-html.light button[class*="bg-blue-"], html.light button[class*="bg-emerald-"], html.light button[class*="bg-rose-"], html.light button[class*="bg-amber-"], html.light button[class*="bg-indigo-"], html.light [class*="bg-blue-600"], html.light [class*="bg-emerald-600"], html.light [class*="bg-rose-600"],
-html.light [class*="bg-[#059669]"], html.light [class*="bg-[#2563eb]"], html.light button[class*="bg-[#059669]"], html.light button[class*="bg-[#2563eb]"],
-html[data-theme="light"] button[class*="bg-blue-"], html[data-theme="light"] button[class*="bg-emerald-"], html[data-theme="light"] button[class*="bg-rose-"], html[data-theme="light"] button[class*="bg-amber-"], html[data-theme="light"] button[class*="bg-indigo-"], html[data-theme="light"] [class*="bg-blue-600"], html[data-theme="light"] [class*="bg-emerald-600"], html[data-theme="light"] [class*="bg-rose-600"],
-html[data-theme="light"] [class*="bg-[#059669]"], html[data-theme="light"] [class*="bg-[#2563eb]"], html[data-theme="light"] button[class*="bg-[#059669]"], html[data-theme="light"] button[class*="bg-[#2563eb]"],
-html.speed-light button[class*="bg-blue-"], html.speed-light button[class*="bg-emerald-"], html.speed-light button[class*="bg-rose-"], html.speed-light button[class*="bg-amber-"], html.speed-light button[class*="bg-indigo-"], html.speed-light [class*="bg-blue-600"], html.speed-light [class*="bg-emerald-600"], html.speed-light [class*="bg-rose-600"],
-html.speed-light [class*="bg-[#059669]"], html.speed-light [class*="bg-[#2563eb]"],
-html[data-theme="speed-light"] button[class*="bg-blue-"], html[data-theme="speed-light"] button[class*="bg-emerald-"], html[data-theme="speed-light"] button[class*="bg-rose-"], html[data-theme="speed-light"] button[class*="bg-amber-"], html[data-theme="speed-light"] button[class*="bg-indigo-"], html[data-theme="speed-light"] [class*="bg-blue-600"], html[data-theme="speed-light"] [class*="bg-emerald-600"], html[data-theme="speed-light"] [class*="bg-rose-600"],
-html[data-theme="speed-light"] [class*="bg-[#059669]"], html[data-theme="speed-light"] [class*="bg-[#2563eb]"] {
-  color: #ffffff !important;
-}
-
-html.light button[class*="bg-blue-"] *, html.light button[class*="bg-emerald-"] *, html.light button[class*="bg-rose-"] *, html.light [class*="bg-blue-600"] *, html.light [class*="bg-emerald-600"] *, html.light [class*="bg-rose-600"] *,
-html.light [class*="bg-[#059669]"] *, html.light [class*="bg-[#2563eb]"] *, html.light button[class*="bg-[#059669]"] *, html.light button[class*="bg-[#2563eb]"] *,
-html[data-theme="light"] button[class*="bg-blue-"] *, html[data-theme="light"] button[class*="bg-emerald-"] *, html[data-theme="light"] button[class*="bg-rose-"] *, html[data-theme="light"] [class*="bg-blue-600"] *, html[data-theme="light"] [class*="bg-emerald-600"] *, html[data-theme="light"] [class*="bg-rose-600"] *,
-html[data-theme="light"] [class*="bg-[#059669]"] *, html[data-theme="light"] [class*="bg-[#2563eb]"] *, html[data-theme="light"] button[class*="bg-[#059669]"] *, html[data-theme="light"] button[class*="bg-[#2563eb]"] *,
-html.speed-light button[class*="bg-blue-"] *, html.speed-light button[class*="bg-emerald-"] *, html.speed-light button[class*="bg-rose-"] *, html.speed-light [class*="bg-blue-600"] *, html.speed-light [class*="bg-emerald-600"] *, html.speed-light [class*="bg-rose-600"] *,
-html.speed-light [class*="bg-[#059669]"] *, html.speed-light [class*="bg-[#2563eb]"] *,
-html[data-theme="speed-light"] button[class*="bg-blue-"] *, html[data-theme="speed-light"] button[class*="bg-emerald-"] *, html[data-theme="speed-light"] button[class*="bg-rose-"] *, html[data-theme="speed-light"] [class*="bg-blue-600"] *, html[data-theme="speed-light"] [class*="bg-emerald-600"] *, html[data-theme="speed-light"] [class*="bg-rose-600"] *,
-html[data-theme="speed-light"] [class*="bg-[#059669]"] *, html[data-theme="speed-light"] [class*="bg-[#2563eb]"] * {
-  color: #ffffff !important;
-}
-
-/* Erhalte Münz-Farben & Kontrast in allen Themes */
-.coin-btn {
-  color: #000000 !important;
-}
-.coin-btn span {
-  color: #000000 !important;
-}
-.coin-2euro {
-  background-color: #fef08a !important; /* Gold */
-  border: 3px solid #cbd5e1 !important; /* Silber */
-  color: #000000 !important;
-}
-.coin-1euro {
-  background-color: #f1f5f9 !important; /* Silber */
-  border: 3px solid #f59e0b !important; /* Gold */
-  color: #000000 !important;
-}
-
-/* Global Scrollable Setup */
-html, body {
-  max-width: 100vw;
-  overflow-x: hidden;
-}
-
-/* Spec 3.3: Ueberschriften und Buttons in Plus Jakarta Sans */
-@layer base {
   h1,
   h2,
   h3,
@@ -287,28 +98,321 @@ html, body {
   }
 }
 
+/* ==========================================================================
+   Safe-Area & Scrollbar Utilities (iOS / Android Notch & Home Indicator)
+   ========================================================================== */
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+.animate-shake {
+  animation: shake 0.35s ease-in-out;
+}
+
+/* ==========================================================================
+   Semantische Komponenten-Flächen (alle 4 Themes)
+   ========================================================================== */
+.kds-ticket-header {
+  background-color: #1c1917;
+  border-bottom: 1px solid #78350f;
+}
+.waiter-table-open {
+  background-color: #1c1310;
+  border-color: #b45309;
+}
+.waiter-mute-btn {
+  background-color: #450a0a;
+  border-color: #9f1239;
+  color: #fb7185;
+}
+.admin-forecast-banner {
+  background-color: #1e1b4b;
+  border-color: #3730a3;
+}
+
+/* ==========================================================================
+   Helle Themes: light (Hell) & speed-light (Kompakt Hell)
+   Gemeinsame, saubere Kontrast-Regeln ohne kaputte Substring-Kollisionen
+   ========================================================================== */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) body {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(header, nav) {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 2px 4px 0 rgb(0 0 0 / 0.06) !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-slate-950, [class*="bg-slate-950/"]) {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-slate-900, [class*="bg-slate-900/"]) {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-slate-800, [class*="bg-slate-800/"]) {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-slate-700, [class*="bg-slate-700/"]) {
+  background-color: #e2e8f0 !important;
+  border-color: #94a3b8 !important;
+  color: #0f172a !important;
+}
+
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.border-slate-800, .border-slate-700, .border-slate-700\/80, .border-slate-700\/60) {
+  border-color: #cbd5e1 !important;
+}
+
+/* Textkontraste auf hellen Flächen */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-white, .text-slate-100, .text-slate-200) {
+  color: #0f172a !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-slate-300, .text-slate-400) {
+  color: #475569 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-slate-500, .text-slate-600) {
+  color: #334155 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-emerald-400, .text-emerald-300, .text-emerald-200) {
+  color: #047857 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-amber-400, .text-amber-300, .text-amber-200) {
+  color: #b45309 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-red-400, .text-red-300, .text-rose-400, .text-rose-300, .text-rose-200) {
+  color: #b91c1c !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-blue-400, .text-blue-300, .text-blue-200) {
+  color: #1d4ed8 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-purple-400, .text-purple-300) {
+  color: #6d28d9 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.text-cyan-400, .text-cyan-300) {
+  color: #0e7490 !important;
+}
+
+/* Getönte Dark-Mode-Badges / Infokarten sauber in helle Pastelltöne wandeln */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-blue-950, [class*="bg-blue-950/"], [class*="bg-blue-600/"], [class*="bg-blue-500/"], .border-blue-900\/50) {
+  background-color: #eff6ff !important;
+  border-color: #93c5fd !important;
+  color: #1d4ed8 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-emerald-950, [class*="bg-emerald-950/"], [class*="bg-emerald-600/"], [class*="bg-emerald-500/"]) {
+  background-color: #ecfdf5 !important;
+  border-color: #6ee7b7 !important;
+  color: #047857 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-amber-950, [class*="bg-amber-950/"], [class*="bg-amber-600/"], [class*="bg-amber-500/"], .border-amber-900\/50) {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+  color: #92400e !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-rose-950, [class*="bg-rose-950/"], .bg-red-950, [class*="bg-red-950/"], [class*="bg-rose-500/"], [class*="bg-red-500/"]) {
+  background-color: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #b91c1c !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-purple-950, [class*="bg-purple-950/"], [class*="bg-purple-600/"], .border-purple-900\/50) {
+  background-color: #faf5ff !important;
+  border-color: #d8b4fe !important;
+  color: #6d28d9 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-cyan-950, [class*="bg-cyan-950/"], [class*="bg-cyan-600/"]) {
+  background-color: #ecfeff !important;
+  border-color: #67e8f9 !important;
+  color: #0e7490 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(.bg-indigo-950, [class*="bg-indigo-950/"], [class*="bg-indigo-600/"]) {
+  background-color: #eef2ff !important;
+  border-color: #a5b4fc !important;
+  color: #3730a3 !important;
+}
+
+/* Formularfelder & Keypads im hellen Modus */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(input, select, textarea) {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #94a3b8 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) .keypad-key {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #94a3b8 !important;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06) !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(button:disabled, [disabled]) {
+  background-color: #e2e8f0 !important;
+  color: #64748b !important;
+  border-color: #cbd5e1 !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) button:disabled * {
+  color: #64748b !important;
+}
+
+/* Semantische Komponenten in hellen Themes */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) .kds-ticket-header {
+  background-color: #fffbeb !important;
+  border-bottom-color: #fde68a !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) .waiter-table-open {
+  background-color: #fffbeb !important;
+  border-color: #f59e0b !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) .waiter-mute-btn {
+  background-color: #fee2e2 !important;
+  border-color: #fca5a5 !important;
+  color: #b91c1c !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) .admin-forecast-banner {
+  background-color: #eef2ff !important;
+  border-color: #c7d2fe !important;
+}
+
+/* NUR VOLLFLÄCHIGE bunte Buttons/Badges behalten weiße Schrift (exaktes Token ~= verhindert Kollision mit /20 & 950!) */
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(
+  [class~="bg-blue-600"], [class~="bg-blue-500"], [class~="bg-blue-700"],
+  [class~="bg-emerald-600"], [class~="bg-emerald-500"], [class~="bg-emerald-700"],
+  [class~="bg-rose-600"], [class~="bg-rose-500"], [class~="bg-red-600"], [class~="bg-red-700"],
+  [class~="bg-amber-600"], [class~="bg-amber-700"],
+  [class~="bg-indigo-600"], [class~="bg-indigo-700"],
+  [class~="bg-purple-600"], [class~="bg-purple-700"],
+  [class~="bg-cyan-600"], [class~="bg-cyan-700"],
+  [class~="bg-teal-600"], [class~="bg-teal-700"],
+  [class~="bg-[#059669]"], [class~="bg-[#2563eb]"]
+) {
+  color: #ffffff !important;
+}
+:is(html.light, html[data-theme="light"], html.speed-light, html[data-theme="speed-light"]) :is(
+  [class~="bg-blue-600"], [class~="bg-blue-500"], [class~="bg-blue-700"],
+  [class~="bg-emerald-600"], [class~="bg-emerald-500"], [class~="bg-emerald-700"],
+  [class~="bg-rose-600"], [class~="bg-rose-500"], [class~="bg-red-600"], [class~="bg-red-700"],
+  [class~="bg-amber-600"], [class~="bg-amber-700"],
+  [class~="bg-indigo-600"], [class~="bg-indigo-700"],
+  [class~="bg-purple-600"], [class~="bg-purple-700"],
+  [class~="bg-cyan-600"], [class~="bg-cyan-700"],
+  [class~="bg-teal-600"], [class~="bg-teal-700"],
+  [class~="bg-[#059669]"], [class~="bg-[#2563eb]"]
+) * {
+  color: #ffffff !important;
+}
+
+/* ==========================================================================
+   Kompakt-Themes (speed & speed-light): scharfe Radien & hohe Dichte
+   ========================================================================== */
+:is(html.speed, html[data-theme="speed"]) body {
+  background-color: #080c14 !important;
+  color: #ffffff !important;
+}
+:is(html.speed, html[data-theme="speed"]) :is(header, nav) {
+  background-color: #0d1527 !important;
+  border-color: #2563eb !important;
+  border-bottom-width: 2px !important;
+}
+:is(html.speed, html[data-theme="speed"]) .bg-slate-950 { background-color: #080c14 !important; border-color: #1e293b !important; }
+:is(html.speed, html[data-theme="speed"]) .bg-slate-900 { background-color: #0f172a !important; border-color: #2563eb !important; }
+:is(html.speed, html[data-theme="speed"]) .bg-slate-800 { background-color: #1e293b !important; border-color: #3b82f6 !important; }
+:is(html.speed, html[data-theme="speed"]) .keypad-key { background-color: #0f172a !important; color: #ffffff !important; border-color: #2563eb !important; border-radius: 0.25rem !important; }
+
+:is(html.speed-light, html[data-theme="speed-light"]) :is(header, nav) {
+  border-color: #2563eb !important;
+  border-bottom-width: 2px !important;
+}
+:is(html.speed-light, html[data-theme="speed-light"]) .keypad-key {
+  border-color: #2563eb !important;
+  border-radius: 0.25rem !important;
+}
+
+:is(html.speed, html[data-theme="speed"], html.speed-light, html[data-theme="speed-light"]) :is(.rounded-3xl, .rounded-2xl, .rounded-xl) {
+  border-radius: 0.35rem !important;
+}
+:is(html.speed, html[data-theme="speed"], html.speed-light, html[data-theme="speed-light"]) button {
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   Münz-Farben & Kontrast in allen Themes
+   ========================================================================== */
+.coin-btn,
+.coin-btn * {
+  color: #0f172a !important;
+}
+.coin-2euro {
+  background-color: #fef08a !important;
+  border: 3px solid #cbd5e1 !important;
+}
+.coin-1euro {
+  background-color: #f1f5f9 !important;
+  border: 3px solid #f59e0b !important;
+}
+
+/* Global Overflow Schutz */
+html, body {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
 /* Touch active button effects for fast responsive POS feeling */
 .pos-touch-btn {
   @apply transition-all active:scale-[0.97] select-none touch-manipulation cursor-pointer;
 }
 
-/* Spec 2: Mindest-Touchtarget 48x48px im Hektikbetrieb */
+/* Mindest-Touchtarget 44x44px / 48x48px im Hektikbetrieb */
 .touch-target {
-  min-width: 48px;
-  min-height: 48px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
-/* Spec 5.3: Riesen-Ziffernblock */
+/* Kompakt-sicherer Ziffernblock (wächst ab sm, sprengt 5"-Querformat nicht mehr) */
 .keypad-key {
   @apply pos-touch-btn flex items-center justify-center rounded-2xl border border-slate-700 bg-slate-800 text-white font-mono font-extrabold;
-  min-height: 68px;
-  font-size: 1.75rem;
+  min-height: 48px;
+  font-size: 1.35rem;
+}
+@media (min-width: 640px) {
+  .keypad-key {
+    min-height: 56px;
+    font-size: 1.55rem;
+  }
 }
 .keypad-key:active {
   @apply bg-slate-700;
 }
 
-/* Spec 5.4: Pulsierender Status-Ring beim Kartenzahlungs-Monitor */
+/* Pulsierender Status-Ring beim Kartenzahlungs-Monitor */
 @keyframes bon-ping-ring {
   0% {
     transform: scale(0.92);
@@ -332,7 +436,7 @@ html, body {
   animation-delay: 0.9s;
 }
 
-/* Spec 6.11: Deutliches Wasserzeichen im Schulungs-/Trainingsmodus */
+/* Deutliches Wasserzeichen im Schulungs-/Trainingsmodus */
 .training-watermark {
   position: fixed;
   inset: 0;
@@ -346,7 +450,7 @@ html, body {
 .training-watermark span {
   font-family: var(--font-display), 'Plus Jakarta Sans', sans-serif;
   font-weight: 800;
-  font-size: clamp(2.5rem, 12vw, 9rem);
+  font-size: clamp(2.2rem, 11vw, 8.5rem);
   letter-spacing: 0.1em;
   color: rgba(245, 158, 11, 0.12);
   transform: rotate(-24deg);
@@ -367,7 +471,7 @@ html, body {
 }
 
 /* ========================================================================== */
-/* Print & PDF Media Styling (Handbook, Table Plan, Reports)                  */
+/* Print & PDF Media Styling (Handbook, Table Plan, Reports, Receipt)         */
 /* ========================================================================== */
 @media print {
   html, body, #__next, div, main {
@@ -391,7 +495,6 @@ html, body {
     display: block !important;
   }
 
-  /* Page break helpers */
   .page-break-before {
     break-before: page !important;
     page-break-before: always !important;

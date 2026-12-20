@@ -18,9 +18,12 @@ import {
 } from 'lucide-react';
 import { APP_VERSION } from '@/lib/version';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { SnapshotsTab } from '@/app/admin/settings/tabs/SnapshotsTab';
+import { Sparkles } from 'lucide-react';
 
 export default function AdminBackupPage() {
   const { confirm } = useConfirm();
+  const [activeTab, setActiveTab] = useState<'backup' | 'templates'>('backup');
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -68,6 +71,10 @@ export default function AdminBackupPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('tab');
+      if (t === 'templates' || t === 'snapshots') setActiveTab('templates');
+    }
     loadConfig();
   }, []);
 
@@ -76,7 +83,7 @@ export default function AdminBackupPage() {
     try {
       setSaving(true);
       const res = await fetch('/api/config', {
-        method: 'PATCH',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           autoBackupEnabled,
@@ -213,27 +220,60 @@ export default function AdminBackupPage() {
         </div>
 
         {/* Title Card */}
-        <div className="p-6 rounded-3xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="p-3.5 rounded-2xl bg-blue-600/20 text-blue-400 border border-blue-800">
-              <Database className="w-8 h-8" />
+        <div className="p-4 sm:p-6 rounded-3xl bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <div className="p-3 rounded-2xl bg-blue-600/20 text-blue-400 border border-blue-800">
+              <Database className="w-7 h-7" />
             </div>
             <div>
-              <h1 className="text-2xl sm:text-3xl font-black text-white">Datensicherung &amp; Auto-Backup</h1>
-              <p className="text-sm text-slate-400 font-semibold mt-0.5">
-                Revisionssichere Backups, periodische Snapshots und Notfallwiederherstellung
+              <h1 className="text-xl sm:text-2xl font-black text-white">Datensicherung &amp; Vorlagen</h1>
+              <p className="text-xs sm:text-sm text-slate-400 font-semibold mt-0.5">
+                Auto-Backup (VACUUM INTO), Event-Vorlagen &amp; Litestream Cold-Standby
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => handleDownloadBackup(true)}
-            className="px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition active:scale-95"
+            className="min-h-[44px] px-4 sm:px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg transition active:scale-95"
           >
             <Download className="w-4 h-4" />
             <span>1-Klick Komplett-Backup</span>
           </button>
         </div>
 
+        {/* 2-Tab Navigation */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setActiveTab('backup')}
+            className={`min-h-[46px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition shrink-0 ${
+              activeTab === 'backup'
+                ? 'bg-blue-600 text-white shadow-lg'
+                : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Database className="w-4 h-4" />
+            <span>Backup &amp; Restore</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('templates')}
+            className={`min-h-[46px] px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition shrink-0 ${
+              activeTab === 'templates'
+                ? 'bg-amber-600 text-white shadow-lg'
+                : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Event-Vorlagen &amp; Snapshots</span>
+          </button>
+        </div>
+
+        {activeTab === 'templates' ? (
+          <SnapshotsTab />
+        ) : (
+          <>
         {/* Database Status & Health */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-2">
@@ -242,19 +282,19 @@ export default function AdminBackupPage() {
               <span>Speicherort &amp; Format</span>
             </div>
             <div className="font-mono text-sm font-bold text-white">prisma/dev.db</div>
-            <div className="text-xs text-slate-400">SQLite 3 mit WAL-Journal (Write-Ahead-Logging)</div>
+            <div className="text-xs text-slate-400">SQLite 3 (WAL-Modus) mit atomarem VACUUM INTO</div>
           </div>
 
           <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase tracking-wider">
               <ShieldCheck className="w-4 h-4 text-blue-400" />
-              <span>Revisionssicherheit</span>
+              <span>Ausfallsicherheit</span>
             </div>
             <div className="font-bold text-sm text-emerald-400 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4" />
-              <span>GoBD / KassenSichV konform</span>
+              <span>Litestream Cold-Standby</span>
             </div>
-            <div className="text-xs text-slate-400">Transaktionsgesichert &amp; unveränderbares Action-Log</div>
+            <div className="text-xs text-slate-400">Kontinuierliche WAL-Replikation auf USB/NAS oder Ersatz-PC</div>
           </div>
 
           <div className="p-5 rounded-3xl bg-slate-900 border border-slate-800 space-y-2">
@@ -457,6 +497,8 @@ export default function AdminBackupPage() {
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </div>
   );

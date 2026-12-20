@@ -5,10 +5,12 @@ import prisma from './db';
 const BACKUP_DIR = process.env.BACKUP_DIR
   ? path.resolve(process.env.BACKUP_DIR)
   : path.join(process.cwd(), 'prisma', 'backups');
-const BACKUP_INTERVAL_MS = 5 * 60 * 1000; // 5 Minuten
+const CHECK_TICK_MS = 60 * 1000; // Prüft jede Minute gegen EventConfig.autoBackupIntervalMinutes
+const DEFAULT_INTERVAL_MINUTES = 5;
 const BACKUP_KEEP = Math.max(3, parseInt(process.env.BACKUP_KEEP || '10', 10) || 10);
 
 let timer: NodeJS.Timeout | null = null;
+let lastBackupAtMs = 0;
 
 export async function createDatabaseBackup(): Promise<string | null> {
   try {
@@ -20,25 +22,11 @@ export async function createDatabaseBackup(): Promise<string | null> {
     const timestampBackupPath = path.join(BACKUP_DIR, `dev-backup-${timestamp}.db`);
     const latestBackupPath = path.join(BACKUP_DIR, 'dev-auto-latest.db');
 
-    // SQLite Online Backup via VACUUM INTO direkt in die zeitgestempelte Datei
-    try {
-      await prisma.$queryRawUnsafe(`VACUUM INTO '${timestampBackupPath.replace(/\\/g, '/')}'`);
-    } catch {
-      // Fallback: WAL Checkpoint und sichere Dateikopie (Pfad aus DATABASE_URL)
-      try {
-        await prisma.$queryRawUnsafe(`PRAGMA wal_checkpoint(PASSIVE)`);
-      } catch {}
-      const { resolveDbFile } = await import('./db');
-      const srcDb = resolveDbFile();
-      if (fs.existsSync(srcDb)) {
-        fs.copyFileSync(srcDb, timestampBackupPath);
-      } else {
-        console.error(`[BACKUP] Fallback fehlgeschlagen: DB-Datei nicht gefunden (${srcDb}).`);
-        return null;
-      }
-    }
+    // Ausschließlich transaktionssicheres SQLite Online-Backup via VACUUM INTO
+    // (kein unsicheres copyFileSync ohne WAL-Synchronisierung)
+    const escapedPath = timestampBackupPath.replace(/\\/g, '/').replace(/'/g, "''");
+    await prisma.$queryRawUnsafe(`VACUUM INTO '${escapedPath}'`);
 
-    // Wenn zeitgestempeltes Backup erfolgreich erstellt wurde -> als neuestes spiegeln
     if (fs.existsSync(timestampBackupPath)) {
       try {
         fs.copyFileSync(timestampBackupPath, latestBackupPath);
@@ -47,9 +35,12 @@ export async function createDatabaseBackup(): Promise<string | null> {
       return null;
     }
 
+    lastBackupAtMs = Date.now();
+
     // Alte Backups rotieren (Standard 10, per BACKUP_KEEP konfigurierbar)
     // Hinweis: BACKUP_DIR per ENV auf USB/NAS legen (off-device). Siehe docs/AUSFALLSICHERHEIT_LITESTREAM.md
-    const files = fs.readdirSync(BACKUP_DIR)
+    const files = fs
+      .readdirSync(BACKUP_DIR)
       .filter((f) => f.startsWith('dev-backup-') && f.endsWith('.db'))
       .sort();
 
@@ -64,20 +55,50 @@ export async function createDatabaseBackup(): Promise<string | null> {
 
     return timestampBackupPath;
   } catch (err) {
-    console.error('[BACKUP] Automatisches Backup fehlgeschlagen:', err);
+    console.error('[BACKUP] Automatisches VACUUM-INTO-Backup fehlgeschlagen:', err);
     return null;
+  }
+}
+
+async function runScheduledBackupIfDue(): Promise<void> {
+  try {
+    const config = await prisma.eventConfig
+      .findUnique({
+        where: { id: 'default' },
+        select: { autoBackupEnabled: true, autoBackupIntervalMinutes: true },
+      })
+      .catch(() => null);
+
+    if (config && config.autoBackupEnabled === false) {
+      return;
+    }
+
+    const intervalMinutes = Math.max(
+      1,
+      Math.min(1440, Number(config?.autoBackupIntervalMinutes || DEFAULT_INTERVAL_MINUTES))
+    );
+    const intervalMs = intervalMinutes * 60 * 1000;
+
+    if (Date.now() - lastBackupAtMs >= intervalMs) {
+      await createDatabaseBackup();
+    }
+  } catch (err) {
+    console.error('[BACKUP] Fehler im Backup-Scheduler:', err);
   }
 }
 
 export function startAutoBackupScheduler(): void {
   if (timer) return;
-  console.log('[BACKUP] Automatischer SQLite Backup-Scheduler aktiv (Intervall: 5 Minuten).');
-  // Erstes Backup nach 10 Sekunden
-  setTimeout(() => {
-    createDatabaseBackup().catch((e) => console.error('[BACKUP] Fehler:', e));
-  }, 10000);
+  console.log('[BACKUP] Automatischer SQLite Backup-Scheduler aktiv (liest EventConfig.autoBackupEnabled & Intervall).');
+
+  // Erstes Backup nach 15 Sekunden, sofern aktiviert
+  const initialTimer = setTimeout(() => {
+    void runScheduledBackupIfDue();
+  }, 15000);
+  initialTimer.unref?.();
 
   timer = setInterval(() => {
-    createDatabaseBackup().catch((e) => console.error('[BACKUP] Fehler:', e));
-  }, BACKUP_INTERVAL_MS);
+    void runScheduledBackupIfDue();
+  }, CHECK_TICK_MS);
+  timer.unref?.();
 }

@@ -21,10 +21,10 @@ export async function GET(req: Request) {
     ] = await Promise.all([
       prisma.diningTable.count({ where: { status: 'OCCUPIED' } }),
       prisma.diningTable.count({ where: { isActive: true } }),
-      prisma.order.count({ where: { status: 'OPEN' } }),
-      prisma.payment.count({ where: { createdAt: { gte: todayStart }, isCancelled: false } }),
+      prisma.order.count({ where: { status: 'OPEN', isTraining: false } }),
+      prisma.payment.count({ where: { createdAt: { gte: todayStart }, isCancelled: false, isTraining: false } }),
       prisma.payment.aggregate({
-        where: { createdAt: { gte: todayStart }, isCancelled: false },
+        where: { createdAt: { gte: todayStart }, isCancelled: false, isTraining: false },
         _sum: { totalGrossCents: true },
       }),
       prisma.printJob.count({ where: { status: 'FAILED' } }),

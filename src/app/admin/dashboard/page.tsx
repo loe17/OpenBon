@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSocket } from '@/components/providers/socket-provider';
 import {
@@ -72,29 +72,41 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     fetchAllDashboardData();
 
+    const scheduleRefresh = () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        fetchAllDashboardData();
+      }, 1000);
+    };
+
+    const onDeviceUpdate = (devs: unknown) => {
+      if (Array.isArray(devs)) setDevices(devs);
+    };
+
     if (socket) {
-      socket.on('order:new', () => fetchAllDashboardData());
-      socket.on('payment:completed', () => fetchAllDashboardData());
-      socket.on('table:updated', () => fetchAllDashboardData());
-      socket.on('device:update', (devs) => {
-        if (Array.isArray(devs)) setDevices(devs);
-      });
+      socket.on('order:new', scheduleRefresh);
+      socket.on('payment:completed', scheduleRefresh);
+      socket.on('table:updated', scheduleRefresh);
+      socket.on('device:update', onDeviceUpdate);
     }
 
     return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
       if (socket) {
-        socket.off('order:new');
-        socket.off('payment:completed');
-        socket.off('table:updated');
-        socket.off('device:update');
+        socket.off('order:new', scheduleRefresh);
+        socket.off('payment:completed', scheduleRefresh);
+        socket.off('table:updated', scheduleRefresh);
+        socket.off('device:update', onDeviceUpdate);
       }
     };
   }, [socket]);
 
-  // Echtzeit-Hardware-Metriken (400ms Takt) mit Überlappungsschutz
+  // Hardware-Metriken im 5s-Intervall (schont CPU/RAM auf Raspberry Pi & Mini-PCs)
   useEffect(() => {
     let isMounted = true;
     let isFetching = false;
@@ -104,7 +116,7 @@ export default function AdminDashboardPage() {
       isFetching = true;
       try {
         const res = await fetch('/api/system/update?metricsOnly=1', {
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(4000),
         });
         if (!res.ok) return;
         const data = await res.json();
@@ -123,7 +135,7 @@ export default function AdminDashboardPage() {
     };
 
     fetchMetrics();
-    const interval = setInterval(fetchMetrics, 400);
+    const interval = setInterval(fetchMetrics, 5000);
     return () => {
       isMounted = false;
       clearInterval(interval);
@@ -173,7 +185,7 @@ export default function AdminDashboardPage() {
                   </div>
                 </div>
                 <div className="text-[28px] font-black text-amber-400 font-mono text-right shrink-0">
-                  {formatCents(Math.round(openTableGross * 100))}
+                  {formatCents(Math.round(openTableGross))}
                 </div>
               </div>
 
@@ -267,23 +279,23 @@ export default function AdminDashboardPage() {
         )}
       </div>
 
-      {/* Leiste unten (64 px) */}
-      <div className="h-16 min-h-[64px] bg-slate-900 border-t border-slate-800 px-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0 shadow-lg">
+      {/* Leiste unten (responsive 5"–13") */}
+      <div className="min-h-[60px] bg-slate-900 border-t border-slate-800 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0 shadow-lg safe-bottom">
         {/* Schnellzugriff-Knöpfe nebeneinander */}
-        <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 pr-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
           <Link
             href="/admin/diagnostics"
             className="h-11 px-3 rounded-[10px] border bg-slate-800 border-slate-700 text-slate-200 hover:text-white hover:bg-slate-700 flex items-center gap-1.5 text-xs font-bold transition shrink-0"
           >
             <Activity className="w-4 h-4 text-blue-400" />
-            <span>Testbetrieb</span>
+            <span>Diagnose</span>
           </Link>
           <Link
-            href="/admin/qr-codes"
+            href="/admin/devices?tab=qr"
             className="h-11 px-3 rounded-[10px] border bg-slate-800 border-slate-700 text-slate-200 hover:text-white hover:bg-slate-700 flex items-center gap-1.5 text-xs font-bold transition shrink-0"
           >
             <QrCode className="w-4 h-4 text-blue-400" />
-            <span>QR-Codes</span>
+            <span>QR-Beitritt</span>
           </Link>
           <Link
             href="/admin/reports"
@@ -293,7 +305,7 @@ export default function AdminDashboardPage() {
             <span>Berichte</span>
           </Link>
           <Link
-            href="/admin/settings"
+            href="/admin/backup"
             className="h-11 px-3 rounded-[10px] border bg-slate-800 border-slate-700 text-slate-200 hover:text-white hover:bg-slate-700 flex items-center gap-1.5 text-xs font-bold transition shrink-0"
           >
             <HardDrive className="w-4 h-4 text-amber-400" />
@@ -309,11 +321,11 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Rechts: System-Status kompakt + Aktualisieren */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="text-xs text-slate-400 font-medium px-2.5 py-1.5 bg-slate-950 rounded-[10px] border border-slate-800 flex items-center gap-1.5">
-            <span className="font-bold text-emerald-400">{config?.haRole || 'PRIMARY'}</span>
-            <span>·</span>
-            <span>{config?.trainingMode ? 'Trainingsmodus' : 'Echtbetrieb'}</span>
+        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+          <div className="text-[11px] sm:text-xs text-slate-400 font-medium px-2.5 py-1.5 bg-slate-950 rounded-[10px] border border-slate-800 flex items-center gap-1.5 truncate">
+            <span className={config?.trainingMode ? 'font-bold text-amber-400' : 'font-bold text-emerald-400'}>
+              {config?.trainingMode ? 'Übung' : 'Echtbetrieb'}
+            </span>
             <span>·</span>
             <span className="font-mono text-slate-300">CPU {systemMetrics?.cpuPercent ?? 0}%</span>
             <span>·</span>
@@ -322,11 +334,11 @@ export default function AdminDashboardPage() {
 
           <button
             onClick={fetchAllDashboardData}
-            className="h-11 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-[10px] text-xs font-bold border border-slate-700 flex items-center gap-1.5 transition active:scale-95"
+            className="h-11 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-[10px] text-xs font-bold border border-slate-700 flex items-center gap-1.5 transition active:scale-95 shrink-0"
             title="Aktualisieren"
           >
             <RefreshCw className="w-4 h-4" />
-            <span>Aktualisieren</span>
+            <span className="hidden sm:inline">Aktualisieren</span>
           </button>
         </div>
       </div>

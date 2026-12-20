@@ -5,10 +5,7 @@ import { requireApiAuth } from '@/lib/api-guard';
 import type { PaymentProviderType, ProviderConfiguration, PaymentRequest } from '@/lib/payment/types';
 
 export async function POST(req: Request) {
-  // N2.2: Expliziter Node-Guard - ohne ihn reichte im Degradationsfenster ein
-  // unsigniertes Token durch die Middleware und konnte Terminalzahlungen
-  // ausloesen. Jede Station hat ohnehin eine gueltige Staff-Session.
-  const auth = await requireApiAuth(req);
+  const auth = await requireApiAuth(req, ['ADMIN', 'POS_CASHIER', 'WAITER']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -37,41 +34,37 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Systemkonfiguration nicht gefunden' }, { status: 500 });
     }
 
-    const providerType = (String(provider).toUpperCase().replace(/^CARD_/, '')) as PaymentProviderType;
+    const providerType = String(provider).toUpperCase().replace(/^CARD_/, '') as PaymentProviderType;
     const adapter = PaymentAdapterRegistry.getAdapter(providerType);
     if (!adapter) {
-      return NextResponse.json({ error: `Unbekannter Zahlungsanbieter: ${provider}` }, { status: 400 });
+      return NextResponse.json({ error: `Nicht unterstützter Zahlungsanbieter: ${provider}` }, { status: 400 });
     }
 
     const providerConfig: ProviderConfiguration = {
-      type: providerType,
+      type: adapter.type,
       sumupAppId: config.sumupAppId,
       sumupMerchantCode: config.sumupMerchantCode,
       vrPayApiKey: config.vrPayApiKey,
       vrPayTerminalId: config.vrPayTerminalId,
       sparkasseMerchantId: config.sparkasseMerchantId,
-      stripeSecretKey: config.stripeSecretKey,
-      stripePublishableKey: config.stripePublishableKey,
-      stripeLocationId: config.stripeLocationId,
       zvtHost: config.zvtHost,
       zvtPort: config.zvtPort,
       zvtPassword: config.zvtPassword,
     };
 
     const idemKey = idempotencyKey || `PAY-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 Minuten TTL
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    // PaymentSession in DB anlegen
     const session = await prisma.paymentSession.create({
       data: {
-        provider: providerType,
+        provider: adapter.type,
         status: 'PENDING',
         amountCents: Math.round(amountCents),
         currency: config.currency || 'EUR',
         orderId,
         tableId,
         deviceId,
-        waiterName: waiterName || 'Bedienung',
+        waiterName: waiterName || auth.session.waiterName || 'Bedienung',
         customerReference: idemKey,
         idempotencyKey: idemKey,
         contextJson: context ? JSON.stringify(context) : null,
@@ -83,7 +76,7 @@ export async function POST(req: Request) {
       orderId,
       tableId,
       deviceId,
-      waiterName,
+      waiterName: waiterName || auth.session.waiterName,
       amountInCents: Math.round(amountCents),
       currency: config.currency || 'EUR',
       customerReference: session.id,
@@ -94,7 +87,6 @@ export async function POST(req: Request) {
 
     const initResult = await adapter.initiatePayment(paymentReq, providerConfig);
 
-    // Bei synchronen Zahlungen (z. B. ZVT) Session direkt aktualisieren
     if (initResult.kind === 'sync') {
       const syncStatus = initResult.result.status;
       await prisma.paymentSession.update({
@@ -112,17 +104,19 @@ export async function POST(req: Request) {
           sessionId: session.id,
           orderId: session.orderId,
           tableId: session.tableId,
+          amountCents: session.amountCents,
           amount: session.amountCents / 100,
           status: 'SUCCESS',
         });
       }
     } else if (global.io) {
+      // Geht durch server.js Default-Deny nur an staff_room (keine Secrets enthalten)
       global.io.emit('payment:session_created', {
         sessionId: session.id,
         status: session.status,
         amountCents: session.amountCents,
         currency: session.currency,
-        provider: providerType,
+        provider: adapter.type,
         orderId: session.orderId,
         tableId: session.tableId,
         deviceId: session.deviceId,
@@ -135,7 +129,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       sessionId: session.id,
-      status: session.status,
+      status: initResult.kind === 'sync' ? initResult.result.status : session.status,
       idempotencyKey: idemKey,
       initiate: initResult,
     });

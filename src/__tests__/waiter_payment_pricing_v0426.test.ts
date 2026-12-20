@@ -189,8 +189,17 @@ describe('OpenBon v0.4.26: Pricing, Payment Validation & E-Bon Guard Tests', () 
 
       // Simuliere fehlendes Secret in Production
       const oldSecret = process.env.LICENSE_HMAC_SECRET;
+      const oldReceipt = process.env.RECEIPT_SIGNING_SECRET;
+      const oldSession = process.env.SESSION_SECRET;
       const oldVitest = process.env.VITEST;
+      const g = globalThis as Record<string, unknown>;
+      const oldGlobalReceipt = g.__OPENBON_RECEIPT_SECRET__;
+      const oldGlobalJwt = g.__OPENBON_JWT_SECRET__;
       delete process.env.LICENSE_HMAC_SECRET;
+      delete process.env.RECEIPT_SIGNING_SECRET;
+      delete process.env.SESSION_SECRET;
+      delete g.__OPENBON_RECEIPT_SECRET__;
+      delete g.__OPENBON_JWT_SECRET__;
       const envRec = process.env as Record<string, string | undefined>;
       const oldNodeEnv = envRec.NODE_ENV;
       delete envRec.VITEST;
@@ -211,6 +220,10 @@ describe('OpenBon v0.4.26: Pricing, Payment Validation & E-Bon Guard Tests', () 
         checkoutSucceeded = true;
       } finally {
         if (oldSecret !== undefined) process.env.LICENSE_HMAC_SECRET = oldSecret;
+        if (oldReceipt !== undefined) process.env.RECEIPT_SIGNING_SECRET = oldReceipt;
+        if (oldSession !== undefined) process.env.SESSION_SECRET = oldSession;
+        if (oldGlobalReceipt !== undefined) g.__OPENBON_RECEIPT_SECRET__ = oldGlobalReceipt;
+        if (oldGlobalJwt !== undefined) g.__OPENBON_JWT_SECRET__ = oldGlobalJwt;
         if (oldVitest !== undefined) process.env.VITEST = oldVitest;
         if (oldNodeEnv !== undefined) envRec.NODE_ENV = oldNodeEnv;
       }

@@ -15,9 +15,6 @@ import { EscPosBuilder } from '@/lib/printer/escpos-builder';
 export async function POST(req: Request) {
   const auth = await requireApiAuth(req, ['ADMIN']);
   if (!auth.ok) return auth.response;
-  const { denyStandbyWrite } = await import('@/lib/ha/ha-guard');
-  const denied = denyStandbyWrite();
-  if (denied) return denied;
 
   try {
     const body = await req.json();
@@ -55,15 +52,101 @@ export async function POST(req: Request) {
 
     const name = waiterName || 'Bedienung';
 
-    const resolvedTotalGrossCents = Number(body.totalGrossCents ?? (typeof totalGross === 'number' ? Math.round(totalGross * 100) : 0));
-    const resolvedCashGrossCents = Number(body.cashGrossCents ?? (typeof cashGross === 'number' ? Math.round(cashGross * 100) : 0));
-    const resolvedCashExpectedCents = Number(body.cashExpectedCents ?? (typeof cashExpected === 'number' ? Math.round(cashExpected * 100) : resolvedCashGrossCents));
-    const resolvedCashCountedCents = Number(body.cashCountedCents ?? (typeof cashCounted === 'number' ? Math.round(cashCounted * 100) : (typeof handoverAmount === 'number' ? Math.round(handoverAmount * 100) : 0)));
-    const resolvedTipsTotalCents = Number(body.tipsTotalCents ?? (typeof tips === 'number' ? Math.round(tips * 100) : 0));
-    const resolvedTipWaiterShareCents = Number(body.tipWaiterShareCents ?? (typeof tipWaiterShare === 'number' ? Math.round(tipWaiterShare * 100) : 0));
-    const resolvedTipPoolShareCents = Number(body.tipPoolShareCents ?? (typeof tipPoolShare === 'number' ? Math.round(tipPoolShare * 100) : 0));
+    // 1. Serverseitige autoritative Summen aus den realen Zahlungen dieser Bedienung bestimmen
+    const openPeriod = await prisma.registerPeriod.findFirst({
+      where: { status: 'OPEN' },
+      orderBy: { openedAt: 'desc' },
+    });
+    const waiterPayments = await prisma.payment.findMany({
+      where: {
+        waiterName: name,
+        isCancelled: false,
+        isTraining: false,
+        ...(openPeriod ? { OR: [{ periodId: openPeriod.id }, { periodId: null }] } : {}),
+      },
+      include: { items: true },
+    });
 
-    // 1. Audit Log der Abrechnung
+    let serverTotalGrossCents = 0;
+    let serverCashGrossCents = 0;
+    let serverCardGrossCents = 0;
+    let serverTipsTotalCents = 0;
+    let serverPureDepositPayoutCents = 0;
+    let serverTxCount = 0;
+
+    for (const p of waiterPayments) {
+      const m = p.paymentMethod || 'CASH';
+      if (m.startsWith('NON_PAID') || m === 'VOID_UNPAID' || m === 'DISCOUNT') continue;
+      serverTxCount++;
+      serverTotalGrossCents += p.totalGrossCents;
+      serverTipsTotalCents += p.tipAmountCents;
+      if (m === 'CASH' || m === 'CASH_REFUND') {
+        serverCashGrossCents += p.totalGrossCents;
+        if (p.returnDepositCents > 0 && m === 'CASH') {
+          const itemsGross = p.items.reduce((s, it) => s + (it.unitPriceCents + it.depositCents) * it.quantity, 0);
+          const netAfterDisc = Math.max(0, itemsGross - p.discountAmountCents + p.surchargeAmountCents);
+          if (p.returnDepositCents > netAfterDisc) {
+            serverPureDepositPayoutCents += p.returnDepositCents - netAfterDisc;
+          }
+        }
+      } else if (m.startsWith('CARD')) {
+        serverCardGrossCents += p.totalGrossCents;
+      }
+    }
+
+    const useServerNumbers = waiterPayments.length > 0 && !isCorrection;
+    const resolvedTotalGrossCents = useServerNumbers
+      ? serverTotalGrossCents
+      : Number(body.totalGrossCents ?? (typeof totalGross === 'number' ? Math.round(totalGross * 100) : 0));
+    const resolvedCashGrossCents = useServerNumbers
+      ? serverCashGrossCents
+      : Number(body.cashGrossCents ?? (typeof cashGross === 'number' ? Math.round(cashGross * 100) : 0));
+    const resolvedCashExpectedCents = useServerNumbers
+      ? serverCashGrossCents - serverPureDepositPayoutCents
+      : Number(body.cashExpectedCents ?? (typeof cashExpected === 'number' ? Math.round(cashExpected * 100) : resolvedCashGrossCents));
+    const resolvedCashCountedCents = Number(
+      body.cashCountedCents ??
+        (typeof cashCounted === 'number'
+          ? Math.round(cashCounted * 100)
+          : typeof handoverAmount === 'number'
+          ? Math.round(handoverAmount * 100)
+          : 0)
+    );
+    const resolvedTipsTotalCents = useServerNumbers
+      ? serverTipsTotalCents
+      : Number(body.tipsTotalCents ?? (typeof tips === 'number' ? Math.round(tips * 100) : 0));
+    const resolvedTipWaiterShareCents = Number(
+      body.tipWaiterShareCents ?? (typeof tipWaiterShare === 'number' ? Math.round(tipWaiterShare * 100) : resolvedTipsTotalCents)
+    );
+    const resolvedTipPoolShareCents = Number(
+      body.tipPoolShareCents ?? (typeof tipPoolShare === 'number' ? Math.round(tipPoolShare * 100) : 0)
+    );
+    const resolvedTxCount = useServerNumbers ? serverTxCount : Number(transactionCount || 0);
+
+    // Strukturierte Schichtabrechnung in dedizierter Tabelle speichern
+    await prisma.waiterSettlement.create({
+      data: {
+        waiterId: waiterId || null,
+        waiterName: name,
+        periodId: openPeriod?.id || null,
+        isCorrection: Boolean(isCorrection),
+        totalGrossCents: resolvedTotalGrossCents,
+        cashGrossCents: resolvedCashGrossCents,
+        cardGrossCents: useServerNumbers ? serverCardGrossCents : Math.max(0, resolvedTotalGrossCents - resolvedCashGrossCents),
+        cashExpectedCents: resolvedCashExpectedCents,
+        cashCountedCents: resolvedCashCountedCents,
+        cashDifferenceCents: resolvedCashCountedCents - resolvedCashExpectedCents,
+        tipsTotalCents: resolvedTipsTotalCents,
+        tipWaiterShareCents: resolvedTipWaiterShareCents,
+        tipPoolShareCents: resolvedTipPoolShareCents,
+        transactionCount: resolvedTxCount,
+        byMethodJson: byMethod ? JSON.stringify(byMethod) : null,
+        notes: notes || null,
+        settledBy: auth.session.waiterName || auth.session.role,
+      },
+    });
+
+    // 2. Audit Log der Abrechnung
     await logSystemActionSafe(() => ({
       action: isCorrection ? 'WAITER_SETTLEMENT_CORRECTION' : 'WAITER_SETTLED',
       category: 'AUTH',

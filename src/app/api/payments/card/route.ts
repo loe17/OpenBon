@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     const method = searchParams.get('method') ?? 'CARD_SUMUP';
     const amount = Number(searchParams.get('amount') ?? 0);
     const reference = searchParams.get('reference') ?? '';
-    const title = searchParams.get('title') ?? 'OrderBon Zahlung';
+    const title = searchParams.get('title') ?? 'OpenBon Zahlung';
 
     if (!Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: 'Ungültiger Betrag' }, { status: 400 });

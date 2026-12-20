@@ -55,12 +55,18 @@ export const SESSION_AUDIENCE = 'station';
 
 function newJti(): string {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const c = require('crypto') as typeof import('crypto');
-    return c.randomBytes(12).toString('hex');
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+    }
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(12);
+      globalThis.crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
   } catch {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+    // Fallback
   }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
 }
 
 /**
@@ -176,7 +182,13 @@ export async function getVerifiedSessionFromRequest(req: Request): Promise<Sessi
   const matchLegacy = cookieHeader.match(new RegExp(`${SESSION_LEGACY_COOKIE_NAME}=([^;]+)`));
   const cookieVal = matchNew?.[1] || matchLegacy?.[1];
   if (cookieVal) {
-    const session = await verifySessionToken(decodeURIComponent(cookieVal));
+    let decoded = cookieVal;
+    try {
+      decoded = decodeURIComponent(cookieVal);
+    } catch {
+      decoded = cookieVal;
+    }
+    const session = await verifySessionToken(decoded);
     if (session) return session;
   }
 
@@ -192,8 +204,10 @@ export async function getVerifiedSessionFromRequest(req: Request): Promise<Sessi
  * Extrahiert und validiert die Session aus einem NextRequest.
  */
 export async function getSessionFromRequest(req: NextRequest): Promise<SessionPayload | null> {
-  // 1. Cookie prüfen
-  const cookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  // 1. Beide Cookie-Varianten prüfen (__Host- bei HTTPS, Legacy bei lokalem HTTP)
+  const cookie =
+    req.cookies.get(SESSION_COOKIE_NAME)?.value ||
+    req.cookies.get(SESSION_LEGACY_COOKIE_NAME)?.value;
   if (cookie) {
     const session = await verifySessionToken(cookie);
     if (session) return session;

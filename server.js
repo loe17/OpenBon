@@ -1,28 +1,51 @@
-// Globale Absturzsicherung: Verhindert, dass abgerissene Client-Sockets,
-// unvollstaendige Requests oder unhandled Promise-Rejections den Server beenden.
-process.on('uncaughtException', (err) => {
-  console.error('[CRASH-SHIELD] Uncaught Exception abgefangen (Server bleibt online):', err);
+// Kontrollierte Fehlerbehandlung: Unbehandelte Ablehnungen loggen;
+// bei schweren uncaughtExceptions kontrolliert neu starten (systemd / Docker).
+process.on('unhandledRejection', (reason) => {
+  console.error('[SERVER] Unhandled Rejection:', reason);
 });
 
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('[CRASH-SHIELD] Unhandled Rejection abgefangen (Server bleibt online):', reason);
-});
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
 
 try {
   require('dotenv').config();
 } catch {}
 
 if (!process.env.DATABASE_URL) {
-  // Einheitlich mit src/lib/db.ts, backup-scheduler.ts und litestream.yml
-  process.env.DATABASE_URL = 'file:./prisma/dev.db';
+  process.env.DATABASE_URL = 'file:./dev.db';
 }
 
-if (!process.env.LICENSE_HMAC_SECRET) {
-  process.env.LICENSE_HMAC_SECRET = 'OPENBON-AUTO-SECRET-' + require('crypto').randomBytes(16).toString('hex');
-}
+// First-Boot-Fix: SESSION_SECRET synchron VOR dem Next.js-/Middleware-Start
+// sicherstellen, damit die Edge-Middleware sofort Signaturen pruefen kann.
+(function ensureBootstrapSessionSecret() {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    global.__OPENBON_JWT_SECRET__ = process.env.SESSION_SECRET.trim();
+    return;
+  }
+  try {
+    const envPath = path.join(__dirname, '.env');
+    let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+    const match = content.match(/^SESSION_SECRET=["']?([^"'\r\n]+)["']?/m);
+    if (match && match[1] && match[1].trim().length >= 16) {
+      process.env.SESSION_SECRET = match[1].trim();
+      global.__OPENBON_JWT_SECRET__ = process.env.SESSION_SECRET;
+      return;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    process.env.SESSION_SECRET = generated;
+    global.__OPENBON_JWT_SECRET__ = generated;
+    if (content.length > 0 && !content.endsWith('\n')) content += '\n';
+    content += `SESSION_SECRET="${generated}"\n`;
+    fs.writeFileSync(envPath, content, { encoding: 'utf8', mode: 0o600 });
+    console.log('[AUTH] Neues SESSION_SECRET beim Boot erzeugt und in .env gesichert.');
+  } catch (err) {
+    console.warn('[AUTH] Konnte SESSION_SECRET nicht in .env schreiben:', err.message);
+  }
+})();
 
 const { createServer } = require('http');
-const { parse } = require('url');
 const next = require('next');
 const { Server } = require('socket.io');
 
@@ -31,13 +54,24 @@ const hostname = process.env.HOST || '0.0.0.0';
 const port = parseInt(process.env.PORT || '3000', 10);
 const httpsPort = parseInt(process.env.HTTPS_PORT || '3443', 10);
 
+function getLocalIpv4Addresses() {
+  const ips = [];
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const iface of ifaces[name] || []) {
+      if (!iface.internal && iface.family === 'IPv4') {
+        ips.push(iface.address);
+      }
+    }
+  }
+  return ips;
+}
+
 /**
- * Automatisches, langlebiges SSL-Zertifikat für Festzelt-WLAN und lokale Netze.
- * Wird beim ersten Start erzeugt und in ./ssl/ gespeichert.
+ * Automatisches SSL-Zertifikat fuer Festzelt-WLAN und lokale Netze.
+ * Root-CA 10 Jahre, Server-Zertifikat 365 Tage (Apple Safari / Chrome konform).
  */
 async function getOrCreateSslCertificate() {
-  const fs = require('fs');
-  const path = require('path');
   const sslDir = path.join(__dirname, 'ssl');
   const certPath = path.join(sslDir, 'server.crt');
   const keyPath = path.join(sslDir, 'server.key');
@@ -62,11 +96,10 @@ async function getOrCreateSslCertificate() {
       fs.mkdirSync(sslDir, { recursive: true });
     }
 
-    // 1. Root-CA Stammzertifikat erzeugen (reines CA-Vertrauenszertifikat für Android/iOS ohne private key requirement)
     const caAttrs = [{ name: 'commonName', value: 'OpenBon Kassen-Stammzertifikat (CA)' }];
     const caPems = await selfsigned.generate(caAttrs, {
       algorithm: 'sha256',
-      days: 36500, // 100 Jahre lebenslang
+      days: 3650, // 10 Jahre Root-CA
       keySize: 2048,
       extensions: [
         { name: 'basicConstraints', cA: true, critical: true },
@@ -75,34 +108,23 @@ async function getOrCreateSslCertificate() {
     });
 
     fs.writeFileSync(caCertPath, caPems.cert, 'utf8');
-    fs.writeFileSync(caKeyPath, caPems.private, 'utf8');
+    fs.writeFileSync(caKeyPath, caPems.private, { encoding: 'utf8', mode: 0o600 });
 
-    // 2. Server-Zertifikat erzeugen, signiert von der Root-CA
     const serverAttrs = [{ name: 'commonName', value: 'OpenBon Kasse' }];
     const altNames = [
       { type: 2, value: 'localhost' },
       { type: 2, value: 'openbon.local' },
       { type: 7, ip: '127.0.0.1' },
     ];
-
-    const os = require('os');
-    const ifaces = os.networkInterfaces();
-    for (const name of Object.keys(ifaces)) {
-      for (const iface of ifaces[name] || []) {
-        if (!iface.internal && iface.family === 'IPv4') {
-          altNames.push({ type: 7, ip: iface.address });
-        }
-      }
+    for (const ip of getLocalIpv4Addresses()) {
+      altNames.push({ type: 7, ip });
     }
 
     const serverPems = await selfsigned.generate(serverAttrs, {
       algorithm: 'sha256',
-      days: 36500,
+      days: 365, // <= 398 Tage (Safari/iOS & Chrome konform)
       keySize: 2048,
-      ca: {
-        key: caPems.private,
-        cert: caPems.cert,
-      },
+      ca: { key: caPems.private, cert: caPems.cert },
       extensions: [
         { name: 'basicConstraints', cA: false },
         { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
@@ -112,82 +134,80 @@ async function getOrCreateSslCertificate() {
     });
 
     fs.writeFileSync(certPath, serverPems.cert, 'utf8');
-    fs.writeFileSync(keyPath, serverPems.private, 'utf8');
+    fs.writeFileSync(keyPath, serverPems.private, { encoding: 'utf8', mode: 0o600 });
 
-    console.log('[SSL] Neues automatisches Festzelt-Zertifikat (Root-CA + Server) erzeugt in /ssl');
+    console.log('[SSL] Neues Festzelt-Zertifikat (Root-CA 10J + Server 365T) erzeugt in /ssl');
     return { cert: serverPems.cert, key: serverPems.private, ca: caPems.cert };
   } catch (err) {
-    console.warn('[SSL] Automatische Zertifikatserstellung nicht verfügbar:', err.message);
+    console.warn('[SSL] Automatische Zertifikatserstellung nicht verfuegbar:', err.message);
     return null;
   }
 }
 
 /**
- * M4.1 Erlaubte WebSocket-Origins.
- *
- * Vorher galt cors.origin = '*' - jede Website im Internet durfte eine
- * Socket.IO-Verbindung zur Kasse aufbauen und Events senden/empfangen.
- *
- * Neu: Allowlist aus localhost, openbon.local, allen eigenen Netzwerkkarten
- * (damit Stationen via http://<LAN-IP>:<Port> wie gewohnt funktionieren) und
- * optionalen Zusatz-Origin aus OPENBON_EXTRA_ORIGINS (z. B. Reverse Proxy).
- * Mit OPENBON_SOCKET_ORIGIN=* laesst sich das alte Verhalten bewusst
- * reaktivieren (Not-Aus-Hebel, nicht empfohlen).
+ * Dynamische WebSocket-CORS-Pruefung: erlaubt localhost, openbon.local,
+ * alle aktuellen eigenen LAN-IPs (auch nach DHCP-Wechsel) und OPENBON_EXTRA_ORIGINS.
  */
-function buildAllowedSocketOrigins() {
-  const os = require('os');
-  const ports = new Set(['80', '443', '3000', '3001', '3443']);
-  ports.add(String(port));
-  ports.add(String(httpsPort));
-  if (process.env.HA_PARTNER_PORT) ports.add(String(process.env.HA_PARTNER_PORT));
+function isAllowedSocketOrigin(origin) {
+  if (!origin) return true; // Nicht-Browser / Same-Origin
+  if (process.env.OPENBON_SOCKET_ORIGIN === '*') return true;
 
-  const origins = new Set();
-  for (const p of ports) {
-    origins.add(`http://localhost:${p}`);
-    origins.add(`https://localhost:${p}`);
-    origins.add(`http://127.0.0.1:${p}`);
-    origins.add(`https://127.0.0.1:${p}`);
-    origins.add(`http://openbon.local:${p}`);
-    origins.add(`https://openbon.local:${p}`);
+  const extra = String(process.env.OPENBON_EXTRA_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (extra.includes(origin.replace(/\/+$/, ''))) return true;
 
-    // Browser lassen den Standard-Port im Origin-Header weg
-    if (p === '80' || p === '443') {
-      origins.add('http://localhost');
-      origins.add('https://localhost');
-      origins.add('http://127.0.0.1');
-      origins.add('https://127.0.0.1');
-      origins.add('http://openbon.local');
-      origins.add('https://openbon.local');
-    }
-
-    for (const name of Object.keys(os.networkInterfaces())) {
-      for (const iface of os.networkInterfaces()[name] || []) {
-        if (!iface.internal && iface.family === 'IPv4') {
-          origins.add(`http://${iface.address}:${p}`);
-          origins.add(`https://${iface.address}:${p}`);
-          if (p === '80' || p === '443') {
-            origins.add(`http://${iface.address}`);
-            origins.add(`https://${iface.address}`);
-          }
-        }
-      }
-    }
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === 'openbon.local') return true;
+    const localIps = getLocalIpv4Addresses();
+    if (localIps.includes(host)) return true;
+    return false;
+  } catch {
+    return false;
   }
-
-  for (const extra of String(process.env.OPENBON_EXTRA_ORIGINS || '').split(',')) {
-    const trimmed = extra.trim().replace(/\/+$/, '');
-    if (trimmed) origins.add(trimmed);
-  }
-
-  return Array.from(origins);
 }
 
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
-// In-Memory store for Virtual Printers so all clients see live printed tickets in browser
 global.virtualPrinterHistory = global.virtualPrinterHistory || [];
 global.connectedDevices = global.connectedDevices || new Map();
+
+// Lazy Prisma-Instanz fuer Socket-Revocation-Pruefung & Graceful WAL-Checkpoint
+let _serverPrisma = null;
+function getServerPrisma() {
+  if (!_serverPrisma) {
+    try {
+      const { PrismaClient } = require('@prisma/client');
+      _serverPrisma = globalThis.prisma || new PrismaClient({ log: ['error'] });
+      globalThis.prisma = _serverPrisma;
+    } catch {}
+  }
+  return _serverPrisma;
+}
+
+// Periodische Bereinigung alter Offline-Geraete (verhindert RAM-Leak)
+const DEVICE_TTL_MS = 15 * 60 * 1000;
+const MAX_TRACKED_DEVICES = 500;
+const devicePruneTimer = setInterval(() => {
+  const now = Date.now();
+  let removed = false;
+  for (const [id, devInfo] of global.connectedDevices.entries()) {
+    const last = Date.parse(devInfo.lastSeenAt || '') || 0;
+    if (devInfo.status === 'OFFLINE' && now - last > DEVICE_TTL_MS) {
+      global.connectedDevices.delete(id);
+      removed = true;
+    }
+  }
+  if (removed && global.io) {
+    global.io.to('admin_room').emit('device:update', Array.from(global.connectedDevices.values()));
+  }
+}, 5 * 60 * 1000);
+devicePruneTimer.unref?.();
 
 app.prepare().then(async () => {
   const server = createServer(async (req, res) => {
@@ -212,23 +232,22 @@ app.prepare().then(async () => {
   });
 
   server.on('error', (err) => {
-    console.error('[HTTP-SERVER] Server-Fehler abgefangen:', err.message);
+    console.error('[HTTP-SERVER] Server-Fehler:', err.message);
   });
 
   const io = new Server(server, {
     cors: {
-      // M4.1: Kein '*' mehr - siehe buildAllowedSocketOrigins().
-      origin:
-        process.env.OPENBON_SOCKET_ORIGIN === '*'
-          ? '*'
-          : buildAllowedSocketOrigins(),
+      origin: (origin, callback) => {
+        if (isAllowedSocketOrigin(origin)) return callback(null, true);
+        return callback(new Error('Origin not allowed by Socket.IO CORS'), false);
+      },
       methods: ['GET', 'POST'],
+      credentials: true,
     },
     pingInterval: 10000,
     pingTimeout: 5000,
   });
 
-  // Automatischer HTTPS-Server für Festzelt-WLAN (immer aktiv)
   const ssl = await getOrCreateSslCertificate();
   let httpsServer = null;
   if (ssl && ssl.cert && ssl.key) {
@@ -259,7 +278,7 @@ app.prepare().then(async () => {
       });
 
       httpsServer.on('error', (err) => {
-        console.error('[HTTPS-SERVER] SSL-Server-Fehler abgefangen:', err.message);
+        console.error('[HTTPS-SERVER] SSL-Server-Fehler:', err.message);
       });
 
       io.attach(httpsServer);
@@ -268,50 +287,35 @@ app.prepare().then(async () => {
     }
   }
 
-  // WICHTIG: Die Instanz global verfuegbar machen. Die Next.js-API-Routen
-  // senden ihre Echtzeit-Ereignisse ueber `global.io` (Bestellungen, Zahlungen,
-  // KDS-Status, Storno, Tischstatus, Chat, virtueller Drucker, Audit-Log).
-  // Ohne diese Zuweisung laufen saemtliche `if (global.io)`-Bloecke still ins Leere.
   global.io = io;
 
-  // Zentrale Raum-Trennung: Personal hört alles, Gäste nur Kassen-Anzeige.
-  // Alle Geschäfts-Events (Bestellungen, Zahlungen, Tische, KDS, Druck, Chat,
-  // Bestand, HA, Diagnose) gehen NUR an verifiziertes Personal (staff_room).
-  // Gäste (ohne Session) erhalten nur pos:cart_*-Anzeige-Events fürs Kundendisplay.
-  const STAFF_ONLY_EVENTS = new Set([
-    'order:new', 'order:created', 'order:voided', 'order:ready', 'order:course_released',
-    'table:change', 'table:updated', 'table:status_changed', 'tables:updated_all', 'tables:regenerated',
-    'payment:completed', 'payment:refunded',
-    'kds:item_updated', 'kds:order_updated', 'kds:updated',
-    'print:queued', 'print:acked', 'print:failed', 'print:confirmed',
-    'printer:error', 'printer:fallback_rerouted',
-    'virtual_printer:new_ticket', 'virtual_printer:cleared',
-    'chat:incoming', 'broadcast:alert',
-    'stock:change', 'stock:updated',
-    'product:updated', 'product:deleted', 'inventory:updated',
-    'category:created', 'category:updated', 'category:deleted', 'categories:changed',
-    'tap:updated', 'tap:deleted', 'tap:volume_updated',
-    'cashbook:updated', 'config:updated', 'register:closed',
-    'payment:refunded', 'system:diagnostics', 'system:reset_performed',
-    'ha:role_changed', 'ha:manual_failover_required', 'ha:conflict',
+  // Strikte Raum-Trennung (Default-Deny fuer unauthentifizierte Gaeste):
+  // Standardmaessig gehen alle Events NUR an verifiziertes Personal (staff_room).
+  // Nur explizit oeffentliche Events erreichen unauthentifizierte Sockets.
+  const PUBLIC_SOCKET_EVENTS = new Set([
+    'config:public_updated',
+    'kiosk:catalog_updated',
   ]);
   const _broadcastEmit = io.emit.bind(io);
   io.emit = (event, ...args) => {
-    if (STAFF_ONLY_EVENTS.has(event)) return io.to('staff_room').emit(event, ...args);
     if (event === 'device:update') return io.to('admin_room').emit(event, ...args);
-    return _broadcastEmit(event, ...args);
+    if (event === 'printer:relay_job') return io.to('relay_printers').emit(event, ...args);
+    if (PUBLIC_SOCKET_EVENTS.has(event)) return _broadcastEmit(event, ...args);
+    return io.to('staff_room').emit(event, ...args);
   };
 
-  // Handshake-Authentifizierung für Socket.IO (gleiche Prüfung wie API: HS256 + iss/aud)
+  // Handshake-Authentifizierung (HS256 + iss/aud + RevokedSession-Check)
   io.use(async (socket, next) => {
+    socket.authenticatedRole = 'GUEST';
+    socket.authenticatedUser = null;
     try {
       const cookieHeader = socket.handshake.headers.cookie || '';
       const authHeader = socket.handshake.headers.authorization || socket.handshake.auth?.token || '';
       let token = '';
 
-      if (authHeader.startsWith('Bearer ')) {
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
         token = authHeader.substring(7).trim();
-      } else if (authHeader) {
+      } else if (typeof authHeader === 'string' && authHeader.trim()) {
         token = authHeader.trim();
       } else {
         const match = cookieHeader.match(/(?:__Host-)?openbon_session=([^;]+)/);
@@ -327,21 +331,35 @@ app.prepare().then(async () => {
       if (token) {
         try {
           const { jwtVerify } = require('jose');
-          const secretStr = process.env.SESSION_SECRET || (global.__OPENBON_JWT_SECRET__ || '');
-          if (secretStr) {
+          const secretStr = process.env.SESSION_SECRET || global.__OPENBON_JWT_SECRET__ || '';
+          if (secretStr && secretStr.length >= 16) {
             const { payload } = await jwtVerify(token, new TextEncoder().encode(secretStr), {
               algorithms: ['HS256'],
               issuer: 'openbon',
               audience: 'station',
             });
-            socket.authenticatedRole = payload.role || 'WAITER';
-            socket.authenticatedUser = payload.waiterName || 'Staff';
+
+            // Pruefen, ob die Session widerrufen (ausgeloggt) wurde
+            let isRevoked = false;
+            if (payload.jti) {
+              const prismaClient = getServerPrisma();
+              if (prismaClient?.revokedSession) {
+                const rev = await prismaClient.revokedSession
+                  .findUnique({ where: { jti: String(payload.jti) } })
+                  .catch(() => null);
+                if (rev) isRevoked = true;
+              }
+            }
+
+            if (!isRevoked && typeof payload.role === 'string') {
+              const allowed = ['ADMIN', 'POS_CASHIER', 'WAITER', 'KITCHEN'];
+              socket.authenticatedRole = allowed.includes(payload.role) ? payload.role : 'GUEST';
+              socket.authenticatedUser = payload.waiterName || 'Staff';
+            }
           }
         } catch {
           socket.authenticatedRole = 'GUEST';
         }
-      } else {
-        socket.authenticatedRole = 'GUEST';
       }
     } catch {
       socket.authenticatedRole = 'GUEST';
@@ -350,64 +368,84 @@ app.prepare().then(async () => {
   });
 
   io.on('connection', (socket) => {
-    const clientIp = socket.handshake.address || socket.conn.remoteAddress;
+    const clientIp = socket.handshake.address || socket.conn.remoteAddress || '127.0.0.1';
+    const isStaffSocket = () =>
+      Boolean(socket.authenticatedRole && socket.authenticatedRole !== 'GUEST');
 
-    // Device Handshake & Status Registration
+    // Verifiziertes Personal sofort beim Verbinden in seine Rollenraeume aufnehmen
+    if (isStaffSocket()) {
+      socket.join('staff_room');
+      if (socket.authenticatedRole === 'ADMIN') {
+        socket.join('admin_room');
+      }
+      if (socket.authenticatedRole === 'KITCHEN' || socket.authenticatedRole === 'ADMIN') {
+        socket.join('kitchen_room');
+      }
+    }
+
+    // Device Registration (strikt gegen Room-Injection & Rollen-Spoofing geschuetzt)
     socket.on('device:register', (deviceInfo) => {
-      const deviceId = deviceInfo.id || socket.id;
-      const claimedRole = deviceInfo.role || 'WAITER';
-      
-      // Nur echte verifizierte Admins dürfen die Rolle ADMIN erhalten
-      const role = socket.authenticatedRole === 'ADMIN' 
-        ? 'ADMIN' 
-        : (claimedRole === 'ADMIN' ? 'WAITER' : claimedRole);
+      if (!deviceInfo || typeof deviceInfo !== 'object') return;
+      // Unauthentifizierte Gaeste duerfen keine Personalgeraete registrieren oder ueberschreiben
+      if (!isStaffSocket()) return;
+
+      const rawId = typeof deviceInfo.id === 'string' ? deviceInfo.id : socket.id;
+      const safeDeviceId = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || socket.id;
+
+      // Rolle kommt AUSSCHLIESSLICH aus der kryptografisch verifizierten Session
+      const role = socket.authenticatedRole;
+
+      if (!global.connectedDevices.has(safeDeviceId) && global.connectedDevices.size >= MAX_TRACKED_DEVICES) {
+        const oldestKey = global.connectedDevices.keys().next().value;
+        if (oldestKey) global.connectedDevices.delete(oldestKey);
+      }
+
+      const safeName = String(deviceInfo.name || 'Station').slice(0, 80).replace(/[<>"']/g, '');
+      const rawWaiter = deviceInfo.waiterName
+        ? String(deviceInfo.waiterName).slice(0, 60).replace(/[<>"']/g, '').trim()
+        : null;
 
       const data = {
-        id: deviceId,
+        id: safeDeviceId,
         socketId: socket.id,
-        name: deviceInfo.name || 'Unbenanntes Gerät',
+        name: safeName,
+        waiterName: rawWaiter && rawWaiter !== 'Bedienung' ? rawWaiter : null,
         role,
-        ipAddress: clientIp.replace(/^.*:/, '') || '127.0.0.1',
-        userAgent: deviceInfo.userAgent || '',
-        batteryLevel: deviceInfo.batteryLevel !== undefined ? deviceInfo.batteryLevel : 100,
-        isCharging: deviceInfo.isCharging || false,
+        ipAddress: String(clientIp).replace(/^.*:/, '') || '127.0.0.1',
+        userAgent: String(deviceInfo.userAgent || '').slice(0, 200),
+        batteryLevel:
+          typeof deviceInfo.batteryLevel === 'number' &&
+          deviceInfo.batteryLevel >= 0 &&
+          deviceInfo.batteryLevel <= 100
+            ? deviceInfo.batteryLevel
+            : 100,
+        isCharging: Boolean(deviceInfo.isCharging),
         status: 'ONLINE',
-        connectedAt: deviceInfo.connectedAt || new Date().toISOString(),
+        connectedAt:
+          typeof deviceInfo.connectedAt === 'string'
+            ? deviceInfo.connectedAt
+            : new Date().toISOString(),
         lastSeenAt: new Date().toISOString(),
       };
 
-      const safeName = String(deviceInfo.name || 'Unbenanntes Gerät').slice(0, 80).replace(/[<>"']/g, '');
-      const rawWaiter = deviceInfo.waiterName ? String(deviceInfo.waiterName).slice(0, 60).replace(/[<>"']/g, '').trim() : null;
-      data.name = safeName;
-      data.waiterName = rawWaiter && rawWaiter !== 'Bedienung' ? rawWaiter : null;
-      data.userAgent = String(deviceInfo.userAgent || '').slice(0, 200);
-      global.connectedDevices.set(deviceId, data);
-      socket.deviceId = deviceId;
+      global.connectedDevices.set(safeDeviceId, data);
+      socket.deviceId = safeDeviceId;
       socket.role = role;
 
-      // In Räume eintragen: Individueller Geräteraum + Rollenräume.
-      // NUR verifiziertes Personal (kein GUEST) hört Geschäfts-Events.
-      socket.join(deviceId);
-      if (socket.authenticatedRole && socket.authenticatedRole !== 'GUEST') {
-        socket.join('staff_room');
-      }
-      if (role === 'ADMIN') {
-        socket.join('admin_room');
-      }
-      if (role === 'KITCHEN' || socket.authenticatedRole === 'KITCHEN') {
-        socket.join('kitchen_room');
-      }
+      // Namensraum-Praefix `device:` verhindert Room-Injection auf staff_room/admin_room!
+      socket.join(`device:${safeDeviceId}`);
 
-      // Geräteliste nur an Admins senden (kein Broadcast an Gäste)
       io.to('admin_room').emit('device:update', Array.from(global.connectedDevices.values()));
     });
 
-    // Live update when a waiter changes or sets their name
-    socket.on('device:waiter_update', ({ waiterName }) => {
-      const devId = socket.deviceId || socket.id;
-      if (global.connectedDevices.has(devId)) {
+    socket.on('device:waiter_update', (payload) => {
+      if (!isStaffSocket() || !payload || typeof payload !== 'object') return;
+      const devId = socket.deviceId;
+      if (devId && global.connectedDevices.has(devId)) {
         const device = global.connectedDevices.get(devId);
-        const cleanName = waiterName ? String(waiterName).slice(0, 60).replace(/[<>"']/g, '').trim() : null;
+        const cleanName = payload.waiterName
+          ? String(payload.waiterName).slice(0, 60).replace(/[<>"']/g, '').trim()
+          : null;
         device.waiterName = cleanName && cleanName !== 'Bedienung' ? cleanName : null;
         device.lastSeenAt = new Date().toISOString();
         global.connectedDevices.set(devId, device);
@@ -415,16 +453,20 @@ app.prepare().then(async () => {
       }
     });
 
-    // Heartbeat & Battery updates (nur an Admins, gedrosselt)
     let lastHeartbeatEmit = 0;
     socket.on('device:heartbeat', (data) => {
-      if (socket.deviceId && global.connectedDevices.has(socket.deviceId)) {
+      if (!isStaffSocket() || !socket.deviceId) return;
+      if (global.connectedDevices.has(socket.deviceId)) {
         const device = global.connectedDevices.get(socket.deviceId);
         device.lastSeenAt = new Date().toISOString();
-        if (typeof data?.batteryLevel === 'number' && data.batteryLevel >= 0 && data.batteryLevel <= 100) device.batteryLevel = data.batteryLevel;
+        if (typeof data?.batteryLevel === 'number' && data.batteryLevel >= 0 && data.batteryLevel <= 100) {
+          device.batteryLevel = data.batteryLevel;
+        }
         if (typeof data?.isCharging === 'boolean') device.isCharging = data.isCharging;
         if (data?.waiterName !== undefined) {
-          const cleanHName = data.waiterName ? String(data.waiterName).slice(0, 60).replace(/[<>"']/g, '').trim() : null;
+          const cleanHName = data.waiterName
+            ? String(data.waiterName).slice(0, 60).replace(/[<>"']/g, '').trim()
+            : null;
           device.waiterName = cleanHName && cleanHName !== 'Bedienung' ? cleanHName : null;
         }
         device.status = 'ONLINE';
@@ -437,35 +479,29 @@ app.prepare().then(async () => {
       }
     });
 
-    // Akustischer Geräte-Ping (Find My Device) – nur Personal, nur an Zielgerät
-    socket.on('device:ping_target', ({ targetDeviceId }) => {
-      const isStaff = socket.authenticatedRole && socket.authenticatedRole !== 'GUEST';
-      if (!isStaff) return;
-      if (targetDeviceId && typeof targetDeviceId === 'string' && targetDeviceId.length <= 128) {
-        io.to(targetDeviceId).emit('device:play_sound', { targetDeviceId });
+    socket.on('device:ping_target', (payload) => {
+      if (!isStaffSocket() || !payload || typeof payload !== 'object') return;
+      const target = typeof payload.targetDeviceId === 'string'
+        ? payload.targetDeviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+        : '';
+      if (target) {
+        io.to(`device:${target}`).emit('device:play_sound', { targetDeviceId: target });
       }
     });
 
-    // Force Logout gezielt an das Zielgerät (nur durch ADMIN autorisiert)
-    socket.on('device:force_logout', ({ targetDeviceId }) => {
-      if (socket.role !== 'ADMIN') {
-        return;
-      }
-      if (targetDeviceId) {
-        io.to(targetDeviceId).emit('device:kicked', { targetDeviceId });
-        if (global.connectedDevices.has(targetDeviceId)) {
-          global.connectedDevices.delete(targetDeviceId);
+    socket.on('device:force_logout', (payload) => {
+      if (socket.authenticatedRole !== 'ADMIN' || !payload || typeof payload !== 'object') return;
+      const target = typeof payload.targetDeviceId === 'string'
+        ? payload.targetDeviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+        : '';
+      if (target) {
+        io.to(`device:${target}`).emit('device:kicked', { targetDeviceId: target });
+        if (global.connectedDevices.has(target)) {
+          global.connectedDevices.delete(target);
           io.to('admin_room').emit('device:update', Array.from(global.connectedDevices.values()));
         }
       }
     });
-
-    // Realtime Order & Kitchen events
-    // M4.1: Broadcasting ist ab sofort Personal-Sache. Unauthentifizierte
-    // GUEST-Verbindungen (ohne JWT, CORS offen) koennen keine Systemereignisse
-    // mehr erzeugen - Empfaenger inkl. Gastdisplay bleiben unberuehrt.
-    const isStaffSocket = () =>
-      Boolean(socket.authenticatedRole && socket.authenticatedRole !== 'GUEST');
 
     socket.on('order:created', (orderData) => {
       if (!isStaffSocket()) return;
@@ -487,43 +523,19 @@ app.prepare().then(async () => {
       io.to('staff_room').emit('stock:change', stockData);
     });
 
-    // Kundendisplay / Customer Facing Screen
-    socket.on('pos:cart_updated', (payload) => {
-      if (!isStaffSocket()) return;
-      io.emit('pos:cart_updated', payload);
-    });
-
-    socket.on('pos:cart_cleared', (payload) => {
-      if (!isStaffSocket()) return;
-      io.emit('pos:cart_cleared', payload);
-    });
-
-    socket.on('pos:register_station', (payload) => {
-      if (!isStaffSocket()) return;
-      io.emit('pos:station_online', payload);
-    });
-
-    socket.on('pos:station_online', (payload) => {
-      if (!isStaffSocket()) return;
-      io.emit('pos:station_online', payload);
-    });
-
-    socket.on('pos:request_cart_state', (payload) => {
-      if (!isStaffSocket()) return;
-      socket.broadcast.emit('pos:request_cart_state', payload);
-    });
-
-    // Web-Relay fuer USB-Drucker (Loesung B)
+    // Web-Relay fuer USB-Drucker (authentifiziertes Personal)
     socket.on('printer:register_relay', (data) => {
       if (!isStaffSocket()) return;
-      const station = data?.station || 'POS_CASHIER';
+      const rawStation = typeof data?.station === 'string' ? data.station : 'POS_CASHIER';
+      const station = rawStation.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'POS_CASHIER';
       socket.join(`relay:${station}`);
       socket.join('relay_printers');
-      console.log(`[RELAY] Client "${socket.deviceId || socket.id}" als Drucker-Relay registriert für Station: ${station}`);
+      console.log(`[RELAY] Client "${socket.deviceId || socket.id}" als Drucker-Relay registriert (${station})`);
     });
 
     socket.on('printer:relay_ack', (data) => {
-      if (global.relayAckEmitter && data?.jobId) {
+      if (!isStaffSocket()) return;
+      if (global.relayAckEmitter && data && typeof data.jobId === 'string') {
         global.relayAckEmitter.emit(`ack:${data.jobId}`, data);
       }
     });
@@ -539,75 +551,56 @@ app.prepare().then(async () => {
     });
   });
 
+  let mdnsSocket = null;
   server.listen(port, hostname, (err) => {
     if (err) throw err;
     console.log(`\n==================================================`);
-    console.log(`[OPENBON] KASSENSYSTEM SERVER GESTARTET`);
+    console.log(`[OPENBON] KASSENSYSTEM SERVER GESTARTET (v0.5.0)`);
     console.log(`[HTTP]    Lokale URL:   http://localhost:${port}`);
     console.log(`[mDNS]    Domain-URL:   http://openbon.local:${port}`);
     console.log(`[NETZ]    Netzwerk-URL: http://${hostname}:${port}`);
     if (httpsServer) {
       httpsServer.listen(httpsPort, hostname, () => {
         console.log(`[HTTPS]   Festzelt-WLAN: https://localhost:${httpsPort}`);
-        console.log(`[HTTPS]   Netzwerk-URL:  https://${hostname}:${httpsPort} (SSL immer aktiv)`);
+        console.log(`[HTTPS]   Netzwerk-URL:  https://${hostname}:${httpsPort}`);
       });
     }
     console.log(`[MODE]    Modus:        ${dev ? 'Entwicklung' : 'Produktion'}`);
-    console.log(`[HA]      HA-Rolle:     ${process.env.HA_ROLE || 'STANDALONE'}`);
     console.log(`==================================================\n`);
 
-    // Spec 7.2: Self-Healing Selbstdiagnose + Backup- + Retention-Scheduler werden
-    // zentral über den Next.js-Instrumentation-Hook (src/instrumentation.ts) beim
-    // Serverstart gestartet – kein HTTP-Selbstanruf mehr nötig.
-
-    // Start lightweight Zero-Config mDNS responder for openbon.local
+    // Zero-Config mDNS Responder fuer openbon.local (dynamische LAN-IP)
     try {
       const dgram = require('dgram');
-      const os = require('os');
-      const mdnsSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-
-      mdnsSocket.on('error', (err) => {
-        console.warn('[mDNS] UDP-Multicast Socket-Hinweis (ignoriert):', err.message);
+      mdnsSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      mdnsSocket.on('error', (e) => {
+        console.warn('[mDNS] UDP-Multicast Hinweis (ignoriert):', e.message);
       });
-      
-      let localIp = '127.0.0.1';
-      const ifaces = os.networkInterfaces();
-      for (const name of Object.keys(ifaces)) {
-        for (const iface of ifaces[name] || []) {
-          if (!iface.internal && iface.family === 'IPv4') {
-            localIp = iface.address;
-            break;
-          }
-        }
-      }
 
       let lastMdnsReply = 0;
-      mdnsSocket.on('message', (msg, rinfo) => {
+      mdnsSocket.on('message', (msg) => {
         try {
           if (!msg || msg.length < 12 || msg.length > 512) return;
-          // Einfacher DNS-Parse: nur Queries (QR=0) mit mindestens 1 Frage beantworten
           const flags = msg.readUInt16BE(2);
           const isQuery = (flags & 0x8000) === 0;
           const qdCount = msg.readUInt16BE(4);
           if (!isQuery || qdCount < 1) return;
           const now = Date.now();
-          if (now - lastMdnsReply < 1000) return; // 1/s Drossel gegen Sturm
+          if (now - lastMdnsReply < 1000) return;
           const str = msg.toString('binary');
           if (str.includes('openbon') && str.includes('local')) {
-            lastMdnsReply = now;
-            const ipParts = localIp.split('.').map((p) => parseInt(p, 10));
+            const ips = getLocalIpv4Addresses();
+            const preferredIp =
+              ips.find((ip) => ip.startsWith('192.168.') || ip.startsWith('10.')) || ips[0] || '127.0.0.1';
+            const ipParts = preferredIp.split('.').map((p) => parseInt(p, 10));
             if (ipParts.length === 4) {
+              lastMdnsReply = now;
               const resp = Buffer.from([
                 0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
                 0x07, 0x6f, 0x70, 0x65, 0x6e, 0x62, 0x6f, 0x6e, 0x05, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x00,
                 0x00, 0x01, 0x80, 0x01, 0x00, 0x00, 0x00, 0x78, 0x00, 0x04,
                 ipParts[0], ipParts[1], ipParts[2], ipParts[3],
               ]);
-              mdnsSocket.send(resp, 0, resp.length, 5353, '224.0.0.251', (err) => {
-                if (err) {
-                  // Netzwerkfehler (z.B. Router-DHCP-Erneuerung oder fehlende Multicast-Route) ignorieren
-                }
-              });
+              mdnsSocket.send(resp, 0, resp.length, 5353, '224.0.0.251', () => {});
             }
           }
         } catch {}
@@ -620,4 +613,37 @@ app.prepare().then(async () => {
       });
     } catch {}
   });
+
+  // Graceful Shutdown (schliesst Sockets sauber & fuehrt SQLite WAL-Checkpoint aus)
+  let shuttingDown = false;
+  async function gracefulShutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SERVER] Signal ${signal} empfangen – fahre geordnet herunter...`);
+    clearInterval(devicePruneTimer);
+    try {
+      mdnsSocket?.close();
+    } catch {}
+    try {
+      io.close();
+    } catch {}
+    try {
+      server.close();
+    } catch {}
+    try {
+      httpsServer?.close();
+    } catch {}
+    try {
+      const prismaClient = getServerPrisma();
+      if (prismaClient) {
+        await prismaClient.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);').catch(() => {});
+        await prismaClient.$disconnect().catch(() => {});
+      }
+    } catch {}
+    setTimeout(() => process.exit(0), 1500).unref?.();
+    process.exit(0);
+  }
+
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 });

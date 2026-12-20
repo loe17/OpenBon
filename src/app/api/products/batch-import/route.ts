@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/db';
+import { requireApiAuth } from '@/lib/api-guard';
 
 interface BatchImportItem {
   name: string;
@@ -10,6 +11,9 @@ interface BatchImportItem {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireApiAuth(req, ['ADMIN']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
     const items: BatchImportItem[] = body.items || [];

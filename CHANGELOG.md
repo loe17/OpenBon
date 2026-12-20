@@ -83,6 +83,33 @@ Vor dem Release müssen folgende Dateien auf die identische neue Versionsnummer 
 - `src/lib/version.ts` (`APP_VERSION`, `APP_BUILD_DATE`, `APP_RELEASE_DATE`, `APP_CODENAME`)
 - `src/__tests__/build_and_schema.test.ts` (Versions-Assert)
 
+## v0.5.0 – Vollständige Modernisierung: Vereins-/Festkasse (ohne TSE), 5"–13" UX-Redesign, Sicherheit, Buchhaltung & 4 Kartenanbieter (20.12.2026)
+
+> Umfassender Architektur-, Sicherheits-, Buchhaltungs- und UI/UX-Relaunch von OpenBon auf Version **0.5.0**: Ehrliche Positionierung als **Vereins- & Festkasse ohne zertifizierte TSE**, konsolidierte 11-Punkte-Administration, durchgängige 5"-Smartphone- bis 13"-Tablet-Kompatibilität (plus 15"–27"-SB-Kiosk in Hoch- & Querformat), gehärtete zentrale RBAC/Socket-Sicherheit, 4 fokussierte Kartenzahlungsanbieter (ZVT-over-IP inkl. Kassenschnitt `06 50`, SumUp, Volksbank VR Pay:Me, Sparkasse S-POS) und Litestream Cold-Standby statt Dual-Node-SQLite-HA.
+
+### Weshalb
+1. **Ehrliche Positionierung:** Irreführende Compliance-Labels (`GoBD | KassenSichV | DSFinV-K`, `§ 33 KassenSichV`, fest codierte `BSI-K-TR-0393-2021`) sowie unfertige Features (Dual-Node Active SQLite HA, Kundendisplay, ungenutztes Lizenz-Subsystem, Stripe/Zettle) wurden sauber entfernt bzw. transparent als Vereins-/Festkasse ohne zertifizierte TSE ausgewiesen.
+2. **Buchhaltungs- & Sicherheitslücken schließen:** Behebung von Cent-Multiplikationsfehlern bei Bar-Erstattungen, doppeltem Rückpfandabzug im Bar-Soll, Rundungsfehlern bei gemischten Steuersätzen mit Rabatt, fehlender `variantId`-Auflösung bei Gastbestellungen, offenen API-/Socket-Pfaden, Link-Local-SSRF (`169.254.0.0/16`), geleakten Klartext-Secrets und ungeschützter `/taps`-Route.
+3. **Echte 5"–13"-Bedienbarkeit & 15"–27"-Kiosk:** Modernisiertes Design-System mit echtem Light- & Dark-Theme, Safe-Area-Support, 48px-Touch-Zielen, überlauffreien Leisten auf 360px-Smartphones, Touch-Verschiebemodus im Tischplan, einheitlichen Modals statt `window.alert`/`confirm`/`prompt` und mobilem Kartenlayout für Admin-Tabellen.
+
+### Wie (Technik)
+- **Architektur & Bereinigung:**
+  - Entfernung von Dual-Node-HA (`src/lib/ha/*`, `/api/sync/*`, `start-primary/standby.bat`), Kundendisplay (`/customer-display`), Lizenzmodul (`src/lib/license.ts`, `licenseKey`), Stripe Terminal & Zettle sowie ungenutzter `@radix-ui/*`-Pakete; Aktivierung strikter Next.js Build-Gates (`ignoreBuildErrors: false`, `ignoreDuringBuilds: false`).
+  - Einheitliche SQLite-Pfadauflösung (`DATABASE_URL="file:./dev.db"` -> `prisma/dev.db` in `src/lib/db.ts`, `server.js`, `prisma/seed.js`, `.env.example`) für zuverlässige `VACUUM INTO`-Backups und Litestream Cold-Standby.
+- **Sicherheit & RBAC:**
+  - Zentrale API-Rollenmatrix (`src/lib/rbac.ts`), Fail-Closed-Middleware (`src/middleware.ts`), CSRF-Origin-Check, Security-Header, `__Host-openbon_session` Cookie, PBKDF2-PINs (6–12 Ziffern), Socket.IO JWT-Handshake mit Raum-Isolation und Event-Rate-Limiting (`server.js`).
+  - Keine Klartext-Secrets oder Fake-PINs in `/api/config`, QR-Beitritt oder gedruckten Bons (`redactSensitivePrintText`); Link-Local-SSRF (`169.254.0.0/16`) in `src/lib/printer/validate.ts` gesperrt.
+- **Buchhaltung, Preise & Exporte:**
+  - Korrigierte Bar-Erstattung (`/api/payments/[id]/refund`) mit Cent-Genauigkeit, proportionaler MwSt-Rückrechnung und HTTP-409-Übererstattungsschutz; korrigiertes Bar-Soll in `src/lib/register-period.ts`; pro-rata MwSt-Verteilung in `src/lib/pricing.ts`; `variantId`-Auflösung in `src/lib/product-resolve.ts` & `/api/guest/orders`; echte 24h-Stundenauswertung in `src/lib/forecast.ts`; Windows-1252 DATEV-EXTF & ehrliches Archiv/System-Stammdatenblatt.
+- **4 Kartenzahlungsanbieter & Offline-Outbox:**
+  - Gehärtetes ZVT-over-IP (`src/lib/payment/zvt-client.ts` inkl. `04 0F` BMP-Parser & `06 50` Kassenschnitt unter `/api/payments/zvt/end-of-day`), abgestimmte Deep-Links für SumUp (`sumupmerchant://pay/1.0`), VR Pay:Me (`vrpayme://payment`, ohne `apiKey` im URL-Query) und Sparkasse S-POS (`spos://pay`).
+  - Offline-Outbox (`src/lib/offline/outbox.ts`) mit `PAUSED_AUTH` bei HTTP 401, streng chronologischem Replay und korrigierter `navigator.onLine === false`-Prüfung.
+- **UI/UX & Admin-Konsolidierung (24 -> 11 Bereiche):**
+  - Redesign von Home, Setup, POS (inkl. 1-Tap „Bar Passend“), Waiter, Waiter Order, Waiter Payment, Kitchen KDS, Guest QR, E-Bon und SB-Kiosk (15"–27" Hoch- & Querformat).
+  - Admin-Hubs: Warenwirtschaft & Fässer (4 Tabs inkl. auth-geschütztem `/taps`-Redirect), Berichte + Belege & 1-Klick-Erstattungen, Kassenbuch + Wertmarken, Exporte (DATEV & Archiv), Geräte & QR-Beitritt, Drucker + Druckoptionen, Backup + Event-Vorlagen, Einstellungen (5 Reiter), Touch-Tischplan, Server-Component-Handbuch (`/admin/docs`) und 5s-Dashboard-Metriken.
+- **Qualitätssicherung:**
+  - Isolierte Testdatenbank (`prisma/test.db`), Entfernung von 30 obsoleten/Grep-Tests, 6 neue Verhaltens-Regressionssuiten -> **40 Test-Suiten / 256 Tests bestanden**, `tsc --noEmit` & `npm run lint` 0 Fehler, `npm run build` fehlerfrei, sowie visuelle Live-Prüfung aller 82 Screens über 5"–13" und 15"–27" Kiosk (Dark & Light).
+
 ## v0.4.75 – Rückkehr zum manuellen Vollbildmodus & Standalone-App-Betrieb (29.09.2026)
 
 > Rückabwicklung der automatischen Vollbild-Reaktivierung auf Nutzerwunsch: Vollbildmodus verbleibt als rein manuelle Steuerung ohne automatische Berührungs-Wächter bei Bildschirmsperren. Web-App-Manifest wurde auf den bewährten Standalone-Modus zurückgestellt, während die schlanke Signalpunkt-Statusanzeige und die bereinigte HA-Verbindungsprüfung erhalten bleiben.
